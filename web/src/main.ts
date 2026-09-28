@@ -3,15 +3,15 @@ import { matchRows, mergeCollections, parseCsv, type Collection } from './collec
 import { fetchMeta, imageUrl, loadData, type Commander, type Data } from './data'
 import { norm } from './names'
 import {
-  deckPlan, excludeByPrice, listCards, parsePriceRange, roleCoverage, scoreCommander,
-  type ListCard, type PriceRange, type Scope, type Score,
+  deckPlan, excludeByPrice, listCards, parseMaxPrice, roleCoverage, scoreCommander,
+  type ListCard, type Scope, type Score,
 } from './score'
 
 type SortKey = 'syn' | 'raw' | 'deck' | 'full' | 'decks' | 'name' | 'owned'
 const SORT_ASC: Record<SortKey, boolean> = { syn: false, raw: false, deck: true, full: true, decks: false, name: true, owned: false }
 const PAGE = 100
 const STORE_KEY = 'fcib.collection.v1'
-const PRICE_KEY = 'fcib.priceExclude'
+const PRICE_KEY = 'fcib.maxPrice'
 const COLORS = ['W', 'U', 'B', 'R', 'G'] as const
 
 interface Row {
@@ -30,7 +30,7 @@ const state = {
   ownedOnly: false,
   shown: PAGE,
   rows: [] as Row[],
-  priceRange: null as PriceRange | null,
+  maxPrice: null as number | null,
 }
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!
@@ -70,9 +70,9 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       ${COLORS.map((c) => `<button type="button" class="pip pip-${c}" data-color="${c}" aria-pressed="false">${c}</button>`).join('')}
     </div>
     <input type="search" id="q" placeholder="Search commander…" />
-    <label title="Missing cards priced in this range are left out of every list: scores, deck plan and costs. Cards you own always count.">
-      Ignore missing cards costing
-      <input type="text" id="price" placeholder="e.g. 10+ or 5-20" size="11" autocomplete="off" /> €
+    <label title="Missing cards priced above this are left out of every list: scores, deck plan and costs. Cards you own always count.">
+      Ignore missing cards above €
+      <input type="text" id="price" inputmode="decimal" placeholder="e.g. 10" size="6" autocomplete="off" />
     </label>
     <label class="check"><input type="checkbox" id="owned-only" /> Commander owned</label>
   </section>
@@ -120,7 +120,7 @@ function rescore() {
   const data = state.data!
   const owned = state.collection?.owned ?? new Set<number>()
   const types = { land: data.landType, basic: data.basicType }
-  state.rows = data.commanders.commanders.map((c) => ({ c, s: scoreCommander(c, data.cards, owned, state.scope, types, state.priceRange) }))
+  state.rows = data.commanders.commanders.map((c) => ({ c, s: scoreCommander(c, data.cards, owned, state.scope, types, state.maxPrice) }))
   render()
 }
 
@@ -295,7 +295,7 @@ function openDetail(slug: string) {
   if (!row) return
   const { c, s } = row
   const owned = state.collection?.owned ?? new Set<number>()
-  const { kept: list, excluded } = excludeByPrice(listCards(c, owned, state.scope), data.cards, state.priceRange)
+  const { kept: list, excluded } = excludeByPrice(listCards(c, owned, state.scope), data.cards, state.maxPrice)
   const plan = deckPlan(c, list, data.cards, { land: data.landType, basic: data.basicType })
   const roles = roleCoverage(list, data.cards)
   const missing = list.filter((l) => !l.owned)
@@ -435,10 +435,10 @@ function wire() {
   const priceInput = $<HTMLInputElement>('#price')
   let priceTimer = 0
   const applyPrice = () => {
-    const r = parsePriceRange(priceInput.value)
+    const r = parseMaxPrice(priceInput.value)
     priceInput.classList.toggle('invalid', r === 'invalid')
     if (r === 'invalid') return
-    state.priceRange = r
+    state.maxPrice = r
     try { localStorage.setItem(PRICE_KEY, priceInput.value) } catch { /* storage unavailable */ }
     if (state.data) rescore()
   }

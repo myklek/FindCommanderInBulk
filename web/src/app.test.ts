@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { matchRows, mergeCollections } from './collection'
 import { buildNameIndex, type CardsData, type Commander, type Data } from './data'
 import { norm } from './names'
-import { deckPlan, excludeByPrice, listCards, parsePriceRange, roleCoverage, scoreCommander, weight } from './score'
+import { deckPlan, excludeByPrice, listCards, parseMaxPrice, roleCoverage, scoreCommander, weight } from './score'
 
 describe('norm (mirrors crawler/fcib/names.py)', () => {
   it('strips accents, ligatures, curly quotes', () => {
@@ -111,24 +111,20 @@ describe('scoring', () => {
 })
 
 describe('price exclusion', () => {
-  it('parses the text box', () => {
-    expect(parsePriceRange('')).toBeNull()
-    expect(parsePriceRange('  ')).toBeNull()
-    expect(parsePriceRange('10')).toEqual({ min: 10, max: Infinity })
-    expect(parsePriceRange('10+')).toEqual({ min: 10, max: Infinity })
-    expect(parsePriceRange('>= €10')).toEqual({ min: 10, max: Infinity })
-    expect(parsePriceRange('5-20')).toEqual({ min: 5, max: 20 })
-    expect(parsePriceRange('20 – 5')).toEqual({ min: 5, max: 20 })
-    expect(parsePriceRange('2,5 to 7.5 EUR')).toEqual({ min: 2.5, max: 7.5 })
-    expect(parsePriceRange('<1')).toEqual({ min: 0, max: 1 })
-    expect(parsePriceRange('cheap')).toBe('invalid')
-    expect(parsePriceRange('5-')).toBe('invalid')
+  it('parses the price box', () => {
+    expect(parseMaxPrice('')).toBeNull()
+    expect(parseMaxPrice('  ')).toBeNull()
+    expect(parseMaxPrice('10')).toBe(10)
+    expect(parseMaxPrice('2,5')).toBe(2.5)
+    expect(parseMaxPrice('0')).toBe(0)
+    expect(parseMaxPrice('10+')).toBe('invalid')
+    expect(parseMaxPrice('-1')).toBe('invalid')
   })
 
-  it('drops only missing, priced cards inside the range', () => {
+  it('drops only missing, priced cards above the max', () => {
     // Pricey (idx 5, €100) is missing; Sol Ring (idx 1, €1) owned; Unpriced (idx 6) missing
     const list = listCards(cmd, new Set([1]), 'both')
-    const { kept, excluded } = excludeByPrice(list, cards, { min: 1, max: Infinity })
+    const { kept, excluded } = excludeByPrice(list, cards, 0.5)
     expect(excluded.map((l) => l.card)).toEqual([5])
     expect(kept.map((l) => l.card)).toContain(1) // owned €1 card stays
     expect(kept.map((l) => l.card)).toContain(6) // unknown price stays
@@ -136,7 +132,7 @@ describe('price exclusion', () => {
 
   it('changes scores and costs', () => {
     const base = scoreCommander(cmd, cards, new Set([1]), 'both', types)
-    const cut = scoreCommander(cmd, cards, new Set([1]), 'both', types, { min: 50, max: Infinity })
+    const cut = scoreCommander(cmd, cards, new Set([1]), 'both', types, 50)
     expect(cut.total).toBe(base.total - 1)
     expect(cut.excluded).toBe(1)
     expect(cut.excludedCost).toBeCloseTo(100)
