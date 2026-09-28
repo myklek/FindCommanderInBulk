@@ -34,6 +34,9 @@ export interface Score {
   /** Nonland slots the list cannot fill even with every card bought. */
   shortfall: number
   cmdOwned: boolean
+  /** Missing cards left out of the list by the price filter, and what they would cost. */
+  excluded: number
+  excludedCost: number
 }
 
 export interface ListCard {
@@ -67,9 +70,50 @@ export function listCards(c: Commander, owned: Set<number>, scope: Scope): ListC
   return out.sort((a, b) => b.weight - a.weight)
 }
 
-function price(cards: CardsData, idx: number): number | null {
+export function price(cards: CardsData, idx: number): number | null {
   const v = cards.eur[idx]
   return v == null ? null : v / 100
+}
+
+/** Inclusive € range; missing cards priced inside it are dropped from the target list. */
+export interface PriceRange {
+  min: number
+  max: number
+}
+
+const NUM = String.raw`(\d+(?:\.\d+)?)`
+const AT_LEAST = new RegExp(String.raw`^(?:>=?|≥)?${NUM}\+?$`)
+const AT_MOST = new RegExp(String.raw`^(?:<=?|≤)${NUM}$`)
+const BETWEEN = new RegExp(String.raw`^${NUM}(?:-|–|—|to|\.\.)${NUM}$`)
+
+/**
+ * Parse the exclusion text box: "10" / "10+" / ">10" → €10 and up, "5-20" → €5 to €20,
+ * "<1" → up to €1. Accepts "€" and comma decimals. null = no filter, 'invalid' = unparseable.
+ */
+export function parsePriceRange(text: string): PriceRange | null | 'invalid' {
+  const t = text.toLowerCase().replace(/€|eur/g, '').replace(/,/g, '.').replace(/\s+/g, '')
+  if (!t) return null
+  let m = t.match(AT_LEAST)
+  if (m) return { min: Number(m[1]), max: Infinity }
+  if ((m = t.match(AT_MOST))) return { min: 0, max: Number(m[1]) }
+  if ((m = t.match(BETWEEN))) {
+    const [a, b] = [Number(m[1]), Number(m[2])]
+    return { min: Math.min(a, b), max: Math.max(a, b) }
+  }
+  return 'invalid'
+}
+
+/** Split off missing cards whose price is in the range. Owned and unpriced cards are always kept. */
+export function excludeByPrice(list: ListCard[], cards: CardsData, range: PriceRange | null) {
+  if (!range) return { kept: list, excluded: [] as ListCard[] }
+  const kept: ListCard[] = []
+  const excluded: ListCard[] = []
+  for (const l of list) {
+    const p = l.owned ? null : price(cards, l.card)
+    if (p != null && p >= range.min && p <= range.max) excluded.push(l)
+    else kept.push(l)
+  }
+  return { kept, excluded }
 }
 
 /**
@@ -92,8 +136,9 @@ export function scoreCommander(
   owned: Set<number>,
   scope: Scope,
   types: CardTypes,
+  range: PriceRange | null = null,
 ): Score {
-  const list = listCards(c, owned, scope)
+  const { kept: list, excluded } = excludeByPrice(listCards(c, owned, scope), cards, range)
   let wOwned = 0
   let wTotal = 0
   let nOwned = 0
@@ -135,6 +180,8 @@ export function scoreCommander(
     unknownPrices: unknown,
     shortfall: plan.shortfall,
     cmdOwned,
+    excluded: excluded.length,
+    excludedCost: excluded.reduce((sum, l) => sum + (price(cards, l.card) ?? 0), 0),
   }
 }
 

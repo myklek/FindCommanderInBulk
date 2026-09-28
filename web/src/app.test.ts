@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { matchRows, mergeCollections } from './collection'
 import { buildNameIndex, type CardsData, type Commander, type Data } from './data'
 import { norm } from './names'
-import { deckPlan, listCards, roleCoverage, scoreCommander, weight } from './score'
+import { deckPlan, excludeByPrice, listCards, parsePriceRange, roleCoverage, scoreCommander, weight } from './score'
 
 describe('norm (mirrors crawler/fcib/names.py)', () => {
   it('strips accents, ligatures, curly quotes', () => {
@@ -107,5 +107,40 @@ describe('scoring', () => {
   it('role coverage counts owned vs total per role', () => {
     const cov = roleCoverage(listCards(cmd, new Set([1, 3]), 'both'), cards)
     expect(cov).toEqual([{ owned: 2, total: 2 }, { owned: 1, total: 2 }])
+  })
+})
+
+describe('price exclusion', () => {
+  it('parses the text box', () => {
+    expect(parsePriceRange('')).toBeNull()
+    expect(parsePriceRange('  ')).toBeNull()
+    expect(parsePriceRange('10')).toEqual({ min: 10, max: Infinity })
+    expect(parsePriceRange('10+')).toEqual({ min: 10, max: Infinity })
+    expect(parsePriceRange('>= €10')).toEqual({ min: 10, max: Infinity })
+    expect(parsePriceRange('5-20')).toEqual({ min: 5, max: 20 })
+    expect(parsePriceRange('20 – 5')).toEqual({ min: 5, max: 20 })
+    expect(parsePriceRange('2,5 to 7.5 EUR')).toEqual({ min: 2.5, max: 7.5 })
+    expect(parsePriceRange('<1')).toEqual({ min: 0, max: 1 })
+    expect(parsePriceRange('cheap')).toBe('invalid')
+    expect(parsePriceRange('5-')).toBe('invalid')
+  })
+
+  it('drops only missing, priced cards inside the range', () => {
+    // Pricey (idx 5, €100) is missing; Sol Ring (idx 1, €1) owned; Unpriced (idx 6) missing
+    const list = listCards(cmd, new Set([1]), 'both')
+    const { kept, excluded } = excludeByPrice(list, cards, { min: 1, max: Infinity })
+    expect(excluded.map((l) => l.card)).toEqual([5])
+    expect(kept.map((l) => l.card)).toContain(1) // owned €1 card stays
+    expect(kept.map((l) => l.card)).toContain(6) // unknown price stays
+  })
+
+  it('changes scores and costs', () => {
+    const base = scoreCommander(cmd, cards, new Set([1]), 'both', types)
+    const cut = scoreCommander(cmd, cards, new Set([1]), 'both', types, { min: 50, max: Infinity })
+    expect(cut.total).toBe(base.total - 1)
+    expect(cut.excluded).toBe(1)
+    expect(cut.excludedCost).toBeCloseTo(100)
+    expect(cut.fullCost).toBeCloseTo(base.fullCost - 100)
+    expect(cut.rawPct).toBeGreaterThan(base.rawPct)
   })
 })

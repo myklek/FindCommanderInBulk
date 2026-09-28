@@ -87,6 +87,11 @@ select, input[type="search"] {
   border-radius: 6px; padding: 6px 8px;
 }
 input[type="search"] { min-width: 200px; }
+input[type="text"] {
+  font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border);
+  border-radius: 6px; padding: 6px 8px;
+}
+input.invalid { border-color: var(--warn); outline: 1px solid var(--warn); }
 .check { color: var(--text) !important; }
 
 .pips { display: inline-flex; gap: 4px; }
