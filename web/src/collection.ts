@@ -13,12 +13,20 @@ export interface Collection {
   rows: number
   cardCount: number
   owned: Set<number>
+  /** Copies owned per card. */
+  qty: Map<number, number>
   /** Tokens, emblems, art cards: recognised but irrelevant for decks. */
   ignored: number
   unmatched: Unmatched[]
 }
 
 export type Row = Record<string, string>
+
+export function sumQty(maps: Map<number, number>[]): Map<number, number> {
+  const out = new Map<number, number>()
+  for (const m of maps) for (const [k, v] of m) out.set(k, (out.get(k) ?? 0) + v)
+  return out
+}
 
 /** Union of several uploads (e.g. one ManaBox export per binder). */
 export function mergeCollections(cols: Collection[]): Collection {
@@ -33,6 +41,7 @@ export function mergeCollections(cols: Collection[]): Collection {
     rows: cols.reduce((n, c) => n + c.rows, 0),
     cardCount: cols.reduce((n, c) => n + c.cardCount, 0),
     owned: new Set(cols.flatMap((c) => [...c.owned])),
+    qty: sumQty(cols.map((c) => c.qty)),
     ignored: cols.reduce((n, c) => n + c.ignored, 0),
     unmatched: [...unmatched.values()].sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name)),
   }
@@ -69,6 +78,7 @@ export function matchRows(rows: Row[], data: Data, fileName = ''): Collection {
   const setCol = column(headers, 'set code', 'set')
 
   const owned = new Set<number>()
+  const qtyByCard = new Map<number, number>()
   const unmatched = new Map<string, Unmatched>()
   let ignored = 0
   let cardCount = 0
@@ -95,6 +105,7 @@ export function matchRows(rows: Row[], data: Data, fileName = ''): Collection {
       continue
     }
     owned.add(idx)
+    qtyByCard.set(idx, (qtyByCard.get(idx) ?? 0) + qty)
   }
 
   return {
@@ -102,6 +113,7 @@ export function matchRows(rows: Row[], data: Data, fileName = ''): Collection {
     rows: rows.length,
     cardCount,
     owned,
+    qty: qtyByCard,
     ignored,
     unmatched: [...unmatched.values()].sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name)),
   }

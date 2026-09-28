@@ -12,6 +12,8 @@ export interface CardsData {
   /** 1 when `eur` was estimated from the USD price. */
   est: number[]
   roles_mask: number[]
+  /** EDHREC global play stats, sparse: parallel arrays keyed by `card` index. */
+  played: { card: number[]; decks: number[]; potential: number[]; rank: number[] }
   /** Scryfall printing id for the preview image; null for cards the app never shows. */
   img: (string | null)[]
   alt: Record<string, number>

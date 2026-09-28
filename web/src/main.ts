@@ -1,5 +1,6 @@
 import './style.css'
 import { matchRows, mergeCollections, parseCsv, type Collection } from './collection'
+import { initCardsView } from './cardsView'
 import { fetchMeta, imageUrl, loadData, type Commander, type Data } from './data'
 import { norm } from './names'
 import {
@@ -50,6 +51,11 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     </label>
   </header>
   <section id="summary" class="summary" hidden></section>
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-view="commanders" aria-selected="true">Commanders</button>
+    <button type="button" role="tab" data-view="cards" aria-selected="false">My cards</button>
+  </nav>
+  <div id="view-commanders">
   <section class="controls">
     <label>Rank by
       <select id="rank">
@@ -102,6 +108,8 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     </table>
   </div>
   <button type="button" id="more" class="more" hidden>Show more</button>
+  </div>
+  <div id="view-cards" hidden></div>
   <dialog id="detail"></dialog>
   <footer>
     Card lists and synergy from <a href="https://edhrec.com" target="_blank" rel="noopener">EDHREC</a>;
@@ -123,6 +131,32 @@ function priceCell(data: Data, idx: number): string {
 }
 
 // ---- scoring & table ----------------------------------------------------------
+
+const cardsView = initCardsView(document.querySelector<HTMLElement>('#view-cards')!, {
+  data: () => state.data,
+  collection: () => state.collection,
+  openCommander: (slug) => openDetail(slug),
+  esc,
+  eur,
+  pips,
+  priceCell,
+})
+
+function showView(view: 'commanders' | 'cards') {
+  $('#view-commanders').hidden = view !== 'commanders'
+  $('#view-cards').hidden = view !== 'cards'
+  document.querySelectorAll<HTMLElement>('.tabs [data-view]').forEach((b) => {
+    b.setAttribute('aria-selected', String(b.dataset.view === view))
+  })
+  try { localStorage.setItem('fcib.view', view) } catch { /* storage unavailable */ }
+  if (view === 'cards') cardsView.show()
+}
+
+/** Data or collection changed: recompute both views. */
+function refreshAll() {
+  rescore()
+  cardsView.refresh()
+}
 
 function rescore() {
   const data = state.data!
@@ -227,15 +261,16 @@ function renderSummary() {
     state.collection = null
     try { localStorage.removeItem(STORE_KEY) } catch { /* storage unavailable */ }
     renderSummary()
-    rescore()
+    refreshAll()
   }
 }
 
 function saveCollection(col: Collection) {
   // Store card names, not indices: indices change whenever the data is rebuilt.
-  const names = [...col.owned].map((i) => state.data!.cards.name[i])
+  const cards = [...col.qty].map(([i, n]) => [state.data!.cards.name[i], n])
+  const { owned: _owned, qty: _qty, ...rest } = col
   try {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ ...col, owned: names }))
+    localStorage.setItem(STORE_KEY, JSON.stringify({ ...rest, cards }))
   } catch { /* storage full or blocked: the upload still works for this session */ }
 }
 
@@ -244,12 +279,15 @@ function restoreCollection(data: Data): Collection | null {
     const raw = localStorage.getItem(STORE_KEY)
     if (!raw) return null
     const saved = JSON.parse(raw)
-    const owned = new Set<number>()
-    for (const n of saved.owned as string[]) {
+    // Older saves kept only names (no quantities): count those as 1 copy.
+    const entries: [string, number][] = saved.cards ?? (saved.owned as string[]).map((n) => [n, 1])
+    const qty = new Map<number, number>()
+    for (const [n, c] of entries) {
       const i = data.nameIndex.get(norm(n))
-      if (i !== undefined) owned.add(i)
+      if (i !== undefined) qty.set(i, (qty.get(i) ?? 0) + c)
     }
-    return { ...saved, owned }
+    const { cards: _cards, owned: _owned, ...rest } = saved
+    return { ...rest, owned: new Set(qty.keys()), qty }
   } catch {
     return null
   }
@@ -270,7 +308,7 @@ async function handleFiles(files: File[]) {
     state.collection = col
     saveCollection(col)
     renderSummary()
-    rescore()
+    refreshAll()
   } catch (e) {
     alert(`Could not read ${current}: ${(e as Error).message}`)
   } finally {
@@ -362,7 +400,7 @@ function openDetail(slug: string) {
         </details>`
       : ''}`
   dlg.querySelector<HTMLButtonElement>('.close')!.onclick = () => dlg.close()
-  dlg.showModal()
+  if (!dlg.open) dlg.showModal() // may already be open when coming from a card's detail
   dlg.scrollTop = 0
 }
 
@@ -444,6 +482,9 @@ function bindFilterBox(
 
 function wire() {
   wirePreview()
+  document.querySelectorAll<HTMLElement>('.tabs [data-view]').forEach((b) => {
+    b.onclick = () => showView(b.dataset.view as 'commanders' | 'cards')
+  })
   $<HTMLInputElement>('#file').onchange = (e) => {
     handleFiles([...((e.target as HTMLInputElement).files ?? [])])
   }
@@ -512,12 +553,12 @@ function showMeta(data: Data) {
 
 /** Card indices can shift between exports, so carry the collection over by card name. */
 function remapCollection(col: Collection, from: Data, to: Data): Collection {
-  const owned = new Set<number>()
-  for (const i of col.owned) {
+  const qty = new Map<number, number>()
+  for (const [i, n] of col.qty) {
     const j = to.nameIndex.get(norm(from.cards.name[i]))
-    if (j !== undefined) owned.add(j)
+    if (j !== undefined) qty.set(j, (qty.get(j) ?? 0) + n)
   }
-  return { ...col, owned }
+  return { ...col, owned: new Set(qty.keys()), qty }
 }
 
 const POLL_MS = 60_000
@@ -536,7 +577,7 @@ async function checkForUpdate() {
     if (state.collection) state.collection = remapCollection(state.collection, old, data)
     showMeta(data)
     renderSummary()
-    rescore()
+    refreshAll()
   } catch {
     /* export in progress or server gone; try again next tick */
   } finally {
@@ -552,7 +593,10 @@ async function init() {
     showMeta(data)
     state.collection = restoreCollection(data)
     renderSummary()
-    rescore()
+    refreshAll()
+    let view = 'commanders'
+    try { view = localStorage.getItem('fcib.view') ?? view } catch { /* storage unavailable */ }
+    showView(view === 'cards' ? 'cards' : 'commanders')
     setInterval(checkForUpdate, POLL_MS)
     document.addEventListener('visibilitychange', checkForUpdate)
   } catch (e) {

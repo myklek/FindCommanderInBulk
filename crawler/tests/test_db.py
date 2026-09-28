@@ -114,5 +114,32 @@ class IngestExportTest(unittest.TestCase):
         self.assertEqual(report["unresolved"], {"Unknown Card": 1})
 
 
+class CardStatsTest(unittest.TestCase):
+    def test_ranking_ingest_and_export(self):
+        conn = db.connect(":memory:")
+        store = db.PageStore(conn)
+        save_cards(conn, {"o-a": _card("o-a", "Alpha", printings=["p-a"]), "o-b": _card("o-b", "Beta", printings=["p-b"])}, set())
+        first = {"container": {"json_dict": {"cardlists": [{"cardviews": [
+            {"id": "p-a", "name": "Alpha", "num_decks": 900, "potential_decks": 1000},
+            {"id": "zzz", "name": "Nope", "num_decks": 500, "potential_decks": 1000},
+        ], "more": "top/year-past2years-1.json"}]}}}
+        second = {"cardviews": [{"id": None, "name": "Beta", "num_decks": 10, "potential_decks": 400}]}  # name fallback
+        store.put("edhrec/top/year", "u", 200, first)
+        client = PoliteClient(store, max_requests=0)
+        self.assertEqual(build.ingest_card_stats(conn, client, 0), (1, False))  # second page not cached yet
+        store.put("edhrec/top/year-past2years-1", "u", 200, second)
+        self.assertEqual(build.ingest_card_stats(conn, client, 0), (2, True))
+        with tempfile.TemporaryDirectory() as d:
+            meta = build.export(conn, Path(d) / "data", Path(d) / "report.json")
+            played = json.loads((Path(d) / "data/cards.json").read_text())["played"]
+            report = json.loads((Path(d) / "report.json").read_text())
+        names = ["Alpha", "Beta"]  # cards.json is sorted by name
+        self.assertEqual([names[i] for i in played["card"]], ["Alpha", "Beta"])
+        self.assertEqual(played["decks"], [900, 10])
+        self.assertEqual(played["potential"], [1000, 400])
+        self.assertEqual(meta["ranked_cards"], 2)
+        self.assertIn("(top cards) Nope", report["unresolved"])
+
+
 if __name__ == "__main__":
     unittest.main()

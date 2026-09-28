@@ -1,6 +1,6 @@
 """CLI: python -m fcib {crawl,build,export,all} [options]. Run from the crawler/ directory.
 
-crawl   fetch EDHREC pages into the SQLite page cache (rate limited, budgeted)
+crawl   fetch EDHREC commander pages and the top-cards ranking into the SQLite page cache
 build   refresh Scryfall cards, ingest cached EDHREC pages into tables, export web JSON
 export  only export web JSON from the database
 all     crawl, then build
@@ -58,6 +58,11 @@ def cmd_crawl(args, conn: sqlite3.Connection) -> int:
             page = edhrec.fetch_commander(client, slug, budget)
             status = "ok" if page else "missing"
             print(f"[{n}/{len(todo)}] {slug}{' (budget)' if budget else ''}: {status}", flush=True)
+        if args.cards:
+            print("top-cards ranking (~313 pages when complete)…", flush=True)
+            before = client.requests_made
+            n = sum(1 for _ in edhrec.iter_top_cards(client, args.card_min_decks))
+            print(f"top-cards ranking: {n} cards, {client.requests_made - before} requests", flush=True)
     except BudgetExhausted as e:
         print(f"stopped: {e}. Re-run to continue; fetched pages are kept.")
     except Blocked as e:
@@ -86,6 +91,8 @@ def cmd_build(args, conn: sqlite3.Connection) -> int:
         return 1
     ingested, not_crawled = build_mod.ingest(conn, client, entries)
     print(f"ingested {ingested} commanders" + (f"; {not_crawled} not crawled yet" if not_crawled else ""))
+    ranked, complete = build_mod.ingest_card_stats(conn, client, args.card_min_decks)
+    print(f"card ranking: {ranked} cards" + ("" if complete else " (partial; run `crawl` to finish)"))
     return cmd_export(args, conn)
 
 
@@ -105,11 +112,13 @@ def main(argv: list[str] | None = None) -> int:
         s.add_argument("--limit", type=int, help="only the N most popular commanders (for testing)")
         if name != "export":
             s.add_argument("--min-decks", type=int, default=1000, help="keep commanders with more than this many decks")
+            s.add_argument("--card-min-decks", type=int, default=0, help="stop the top-cards ranking below this many decks")
         if name in ("crawl", "all"):
             s.add_argument("--interval", type=float, default=2.0, help="seconds between EDHREC requests (plus up to 1s jitter)")
             s.add_argument("--max-requests", type=int, default=300, help="EDHREC request budget per run")
             s.add_argument("--max-age-days", type=float, help="refetch cached pages older than this (manual refresh)")
             s.add_argument("--no-budget", dest="budget", action="store_false", help="skip budget pages")
+            s.add_argument("--no-cards", dest="cards", action="store_false", help="skip the top-cards ranking")
     args = p.parse_args(argv)
 
     conn = open_db(args.db)

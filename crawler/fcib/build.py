@@ -30,6 +30,20 @@ def _printing_key(printing_id: str) -> str:
     return printing_id.replace("-", "")[:12]
 
 
+def _played(conn: sqlite3.Connection, idx_of: dict[str, int]) -> dict:
+    rows = [
+        (idx_of[r["oracle_id"]], r["decks"], r["potential"], r["rank"])
+        for r in conn.execute("SELECT * FROM card_stats ORDER BY rank")
+        if r["oracle_id"] in idx_of
+    ]
+    return {
+        "card": [r[0] for r in rows],
+        "decks": [r[1] for r in rows],
+        "potential": [r[2] for r in rows],
+        "rank": [r[3] for r in rows],
+    }
+
+
 def _cached_page(client: PoliteClient, slug: str, budget: bool) -> tuple[bool, edhrec.CommanderPage | None]:
     """(crawled?, page). A cache-only client raises BudgetExhausted for uncrawled pages."""
     try:
@@ -95,6 +109,35 @@ def ingest(conn: sqlite3.Connection, client: PoliteClient, entries: list[IndexEn
             )
         ingested += 1
     return ingested, not_crawled
+
+
+def ingest_card_stats(conn: sqlite3.Connection, client: PoliteClient, min_decks: int) -> tuple[int, bool]:
+    """Load the cached top-cards ranking into card_stats. Returns (cards, complete?)."""
+    cards, _ = load_cards_db(conn)
+    index = CardIndex(cards)
+    rows: dict[str, tuple[int, int, int]] = {}
+    unresolved: list[tuple[str, str | None]] = []
+    complete = True
+    try:
+        for t in edhrec.iter_top_cards(client, min_decks):
+            oid = index.resolve(t.printing_id, t.name)
+            if oid is None:
+                unresolved.append((t.name, t.printing_id))
+            elif oid not in rows or t.decks > rows[oid][0]:
+                rows[oid] = (t.decks, t.potential, t.rank)
+    except BudgetExhausted:
+        complete = False  # ranking only partly crawled; keep what we have
+    with conn:
+        conn.execute("DELETE FROM card_stats")
+        conn.executemany(
+            "INSERT INTO card_stats(oracle_id, decks, potential, rank) VALUES (?, ?, ?, ?)",
+            [(oid, *v) for oid, v in rows.items()],
+        )
+        conn.execute("DELETE FROM unresolved WHERE slug = '(top cards)'")
+        conn.executemany(
+            "INSERT INTO unresolved(slug, page, name, printing_id) VALUES ('(top cards)', 'top', ?, ?)", unresolved
+        )
+    return len(rows), complete
 
 
 def export(conn: sqlite3.Connection, out_dir: Path, report_path: Path, limit: int | None = None) -> dict:
@@ -168,6 +211,8 @@ def export(conn: sqlite3.Connection, out_dir: Path, report_path: Path, limit: in
         "eur": eur,
         "est": est,
         "roles_mask": [c.roles for c in ordered],
+        # EDHREC global play stats (sparse, parallel arrays keyed by card index).
+        "played": _played(conn, idx_of),
         # Printing id for image previews; only for cards the app can show (list cards and commanders).
         "img": [c.image_id if i in shown else None for i, c in enumerate(ordered)],
         # Universes Beyond / Godzilla-style alternate names, normalized on the client.
@@ -185,6 +230,8 @@ def export(conn: sqlite3.Connection, out_dir: Path, report_path: Path, limit: in
         unresolved[r["name"]] = r["n"]
     for r in conn.execute("SELECT p.name FROM commander_parts p JOIN commanders c USING (slug) WHERE c.in_index = 1 AND p.oracle_id IS NULL"):
         unresolved[f"(commander) {r['name']}"] = unresolved.get(f"(commander) {r['name']}", 0) + 1
+    for r in conn.execute("SELECT name FROM unresolved WHERE slug = '(top cards)'"):
+        unresolved[f"(top cards) {r['name']}"] = 1
     missing_pages = [r["slug"] for r in conn.execute("SELECT slug FROM commanders WHERE in_index = 1 AND ingested_at IS NOT NULL AND has_main = 0")]
 
     meta = {
@@ -193,6 +240,7 @@ def export(conn: sqlite3.Connection, out_dir: Path, report_path: Path, limit: in
         "cards": len(ordered),
         "eur_per_usd": round(rate, 4),
         "unresolved_edhrec_names": len(unresolved),
+        "ranked_cards": conn.execute("SELECT COUNT(*) FROM card_stats").fetchone()[0],
     }
     commanders_json = {"meta": meta, "sections": sections, "commanders": out_commanders}
 

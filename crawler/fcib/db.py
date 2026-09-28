@@ -80,6 +80,14 @@ CREATE TABLE IF NOT EXISTS commander_cards (
 );
 CREATE INDEX IF NOT EXISTS commander_cards_card ON commander_cards(oracle_id);
 
+-- EDHREC's global card ranking (top/year.json): decks playing the card, and decks that could.
+CREATE TABLE IF NOT EXISTS card_stats (
+    oracle_id  TEXT PRIMARY KEY,
+    decks      INTEGER NOT NULL,
+    potential  INTEGER NOT NULL,
+    rank       INTEGER NOT NULL
+);
+
 -- EDHREC cards that could not be matched to a Scryfall card.
 CREATE TABLE IF NOT EXISTS unresolved (
     slug        TEXT NOT NULL,

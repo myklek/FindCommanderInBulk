@@ -8,6 +8,7 @@ from .http import PoliteClient
 
 BASE = "https://json.edhrec.com/pages/"
 INDEX_FIRST = "commanders/year.json"
+TOP_CARDS_FIRST = "top/year.json"
 
 
 @dataclass
@@ -15,6 +16,15 @@ class IndexEntry:
     slug: str
     name: str
     decks: int
+    rank: int
+
+
+@dataclass
+class TopCard:
+    printing_id: str | None
+    name: str
+    decks: int
+    potential: int  # decks whose color identity allows the card
     rank: int
 
 
@@ -48,26 +58,44 @@ def page_key(slug: str, budget: bool = False) -> str:
     return _key(page_path(slug, budget))
 
 
-def iter_index(client: PoliteClient, min_decks: int):
-    """Yield commanders (incl. partner/background pairs) with more than ``min_decks`` decks.
+def _iter_ranked(client: PoliteClient, first: str, min_decks: int):
+    """Yield raw cardviews with more than ``min_decks`` decks from a paginated ranking.
 
-    The index is sorted by deck count, so paging stops at the first page that
+    Rankings are sorted by deck count, so paging stops at the first page that
     drops below the cutoff.
     """
-    path: str | None = INDEX_FIRST
+    path: str | None = first
     while path:
         page = client.get_json(BASE + path, _key(path))
         if page is None:
-            raise RuntimeError(f"EDHREC index page missing: {path}")
+            raise RuntimeError(f"EDHREC ranking page missing: {path}")
         # First page wraps the list in container/json_dict; continuation pages are flat.
         lists = page["container"]["json_dict"]["cardlists"] if "container" in page else [page]
         views = [v for cl in lists for v in cl["cardviews"]]
         for v in views:
             if v["num_decks"] > min_decks:
-                yield IndexEntry(slug=v["slug"], name=v["name"], decks=v["num_decks"], rank=v.get("rank", 0))
+                yield v
         if not views or views[-1]["num_decks"] <= min_decks:
             return
         path = lists[-1].get("more")
+
+
+def iter_index(client: PoliteClient, min_decks: int):
+    """Yield commanders (incl. partner/background pairs) with more than ``min_decks`` decks."""
+    for v in _iter_ranked(client, INDEX_FIRST, min_decks):
+        yield IndexEntry(slug=v["slug"], name=v["name"], decks=v["num_decks"], rank=v.get("rank", 0))
+
+
+def iter_top_cards(client: PoliteClient, min_decks: int):
+    """Yield cards ranked by how many decks play them (past 2 years), down to ``min_decks``."""
+    for rank, v in enumerate(_iter_ranked(client, TOP_CARDS_FIRST, min_decks), 1):
+        yield TopCard(
+            printing_id=v.get("id"),
+            name=v["name"],
+            decks=v["num_decks"],
+            potential=v.get("potential_decks") or 0,
+            rank=rank,
+        )
 
 
 def fetch_commander(client: PoliteClient, slug: str, budget: bool = False) -> CommanderPage | None:

@@ -87,6 +87,20 @@ and shown with `~`. Cards with no price at all count as €0 and are flagged.
 category at about 50 cards, so each list is about 300 cards, not every card
 ever played.
 
+## My cards: keep or sell
+
+The **My cards** tab rates every card in your uploaded CSVs by how much it is played in
+Commander, using EDHREC's global card ranking (`top/year.json`, ~31k cards, crawled with the
+commanders):
+
+- **Play rate** = decks playing the card / decks whose colors allow it (past 2 years).
+- **Score** 0–100 on a log scale: 0.05% → 0, 0.5% → 33, 5% → 67, 50%+ → 100.
+- **Tier**: Staple ≥ 5%, Playable 1–5%, Niche 0.1–1%, Fringe < 0.1%, Unplayed (not ranked).
+- **Suggestion**: Staple/Playable → *Keep*; otherwise worth ≥ the "Sell if worth at least €"
+  box → *Sell*; cheaper Niche → *Niche keep*; the rest → *Bulk*.
+- **Commanders**: how many crawled commander lists include the card, and the best one; click a
+  card for every commander that plays it.
+
 ## Data sources
 
 Card lists and synergy come from [EDHREC](https://edhrec.com) (unofficial JSON,

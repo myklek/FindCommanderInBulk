@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { matchRows, mergeCollections } from './collection'
+import { commanderUses, playScore, rateCards, tierOf, verdictOf } from './ratings'
 import { buildNameIndex, type CardsData, type Commander, type Data } from './data'
 import { norm } from './names'
 import { applyFilters, deckPlan, listCards, parseNumberBox, roleCoverage, scoreCommander, weight } from './score'
@@ -27,6 +28,8 @@ const cards: CardsData = {
   est: [0, 0, 0, 0, 0, 0, 0, 0],
   roles_mask: [0, 1, 2, 3, 0, 0, 0, 0],
   img: [null, null, null, null, null, null, null, null],
+  // Sol Ring 80%, Niche 0.5%, Pricey 0.02%; others unranked
+  played: { card: [1, 2, 5], decks: [800, 5, 2], potential: [1000, 1000, 10000], rank: [1, 2, 3] },
   alt: { 'Battra, Dark Destroyer': 7 },
 }
 
@@ -49,6 +52,11 @@ describe('matchRows', () => {
     expect(col.cardCount).toBe(11)
     expect(col.unmatched).toEqual([{ name: 'Nonexistent Card', set: 'zzz', qty: 4 }])
   })
+  it('counts copies per card', () => {
+    const col = matchRows(rows, data())
+    expect(col.qty.get(2)).toBe(2)
+    expect(col.qty.get(3)).toBe(1)
+  })
   it('merges several uploads', () => {
     const a = matchRows(rows.slice(0, 3), data(), 'a.csv')
     const b = matchRows([...rows.slice(2), rows[4]], data(), 'b.csv')
@@ -56,6 +64,8 @@ describe('matchRows', () => {
     expect(m.fileName).toBe('a.csv + b.csv')
     expect([...m.owned].sort()).toEqual([2, 3, 7])
     expect(m.cardCount).toBe(a.cardCount + b.cardCount)
+    expect(m.qty.get(7)).toBe(1)
+    expect(m.qty.get(3)).toBe(2) // Fire in both files
     expect(m.unmatched).toEqual([{ name: 'Nonexistent Card', set: 'zzz', qty: 8 }])
   })
   it('requires a Name column', () => {
@@ -156,5 +166,43 @@ describe('filters', () => {
     const { excluded } = applyFilters(listCards(cmd, new Set(), 'both'), cards, { maxPrice: 0.4, minSynergy: 50 })
     // everything but Niche (60%, €0.50) fails synergy; Niche fails price
     expect(excluded.length).toBe(6)
+  })
+})
+
+describe('card ratings', () => {
+  it('scores play rate on a log scale', () => {
+    expect(playScore(null)).toBe(0)
+    expect(playScore(0.0005)).toBe(0)
+    expect(playScore(0.005)).toBe(33)
+    expect(playScore(0.05)).toBe(67)
+    expect(playScore(0.8)).toBe(100)
+  })
+
+  it('tiers and verdicts', () => {
+    expect(tierOf(0.2, false)).toBe('Staple')
+    expect(tierOf(0.02, false)).toBe('Playable')
+    expect(tierOf(0.002, false)).toBe('Niche')
+    expect(tierOf(0.0002, false)).toBe('Fringe')
+    expect(tierOf(null, false)).toBe('Unplayed')
+    expect(tierOf(0.9, true)).toBe('Basic land')
+    expect(verdictOf('Staple', 50, 1)).toBe('Keep')
+    expect(verdictOf('Niche', 0.2, 1)).toBe('Niche keep')
+    expect(verdictOf('Niche', 3, 1)).toBe('Sell')
+    expect(verdictOf('Unplayed', 0.1, 1)).toBe('Bulk')
+    expect(verdictOf('Fringe', null, 1)).toBe('Bulk')
+    expect(verdictOf('Basic land', 5, 1)).toBe('Bulk')
+  })
+
+  it('rates a collection with commander usage', () => {
+    const d = { ...data(), commanders: { meta: {} as never, sections: [], commanders: [cmd] } }
+    const uses = commanderUses(d, new Set([2, 5]))
+    expect(uses.get(2)?.[0].inclusion).toBeCloseTo(0.4)
+    expect(uses.has(5)).toBe(false) // Pricey is only on the budget page
+    const r = rateCards(d, new Map([[1, 3], [2, 1], [5, 1], [7, 2]]), 1)
+    const by = new Map(r.map((x) => [x.card, x]))
+    expect(by.get(1)).toMatchObject({ qty: 3, tier: 'Staple', verdict: 'Keep', lists: 1 })
+    expect(by.get(2)).toMatchObject({ tier: 'Niche', verdict: 'Niche keep', score: 33 })
+    expect(by.get(5)).toMatchObject({ tier: 'Fringe', verdict: 'Sell', price: 100 })
+    expect(by.get(7)).toMatchObject({ tier: 'Unplayed', verdict: 'Bulk', decks: null, best: null })
   })
 })
