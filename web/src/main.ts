@@ -1,0 +1,414 @@
+import './style.css'
+import { matchRows, parseCsv, type Collection } from './collection'
+import { loadData, type Commander, type Data } from './data'
+import { norm } from './names'
+import { deckPlan, listCards, roleCoverage, scoreCommander, type ListCard, type Scope, type Score } from './score'
+
+type SortKey = 'syn' | 'raw' | 'deck' | 'full' | 'decks' | 'name' | 'owned'
+const SORT_ASC: Record<SortKey, boolean> = { syn: false, raw: false, deck: true, full: true, decks: false, name: true, owned: false }
+const PAGE = 100
+const STORE_KEY = 'fcib.collection.v1'
+const COLORS = ['W', 'U', 'B', 'R', 'G'] as const
+
+interface Row {
+  c: Commander
+  s: Score
+}
+
+const state = {
+  data: null as Data | null,
+  collection: null as Collection | null,
+  scope: 'both' as Scope,
+  sort: 'syn' as SortKey,
+  asc: false,
+  query: '',
+  colors: new Set<string>(),
+  ownedOnly: false,
+  shown: PAGE,
+  rows: [] as Row[],
+}
+
+const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!
+const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+const eur = (v: number) => `€${v.toFixed(2)}`
+const pct = (v: number) => `${v.toFixed(1)}%`
+
+document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
+  <header>
+    <div>
+      <h1>Find Commander in Bulk</h1>
+      <p class="sub" id="meta">Loading card data…</p>
+    </div>
+    <label class="upload" id="drop">
+      <input type="file" id="file" accept=".csv,text/csv" hidden />
+      <span id="upload-label">Upload ManaBox CSV</span>
+    </label>
+  </header>
+  <section id="summary" class="summary" hidden></section>
+  <section class="controls">
+    <label>Rank by
+      <select id="rank">
+        <option value="syn">Synergy-weighted % owned</option>
+        <option value="raw">Raw % owned</option>
+        <option value="deck">Cheapest to build a deck</option>
+        <option value="full">Cheapest to complete full list</option>
+      </select>
+    </label>
+    <label>Card list
+      <select id="scope">
+        <option value="both">Main + budget</option>
+        <option value="main">Main page</option>
+        <option value="budget">Budget page</option>
+      </select>
+    </label>
+    <div class="pips" id="colors" title="Only commanders playable within the selected colors">
+      ${COLORS.map((c) => `<button type="button" class="pip pip-${c}" data-color="${c}" aria-pressed="false">${c}</button>`).join('')}
+    </div>
+    <input type="search" id="q" placeholder="Search commander…" />
+    <label class="check"><input type="checkbox" id="owned-only" /> Commander owned</label>
+  </section>
+  <p class="hint" id="empty">Upload a ManaBox CSV export of your bulk to score every commander against it.</p>
+  <div class="table-wrap">
+    <table id="table">
+      <thead><tr>
+        <th>#</th>
+        <th data-sort="name">Commander</th>
+        <th>Colors</th>
+        <th data-sort="decks" class="num">Decks</th>
+        <th data-sort="syn" class="num">Synergy %</th>
+        <th data-sort="raw" class="num">Owned %</th>
+        <th data-sort="owned" class="num">Owned</th>
+        <th data-sort="deck" class="num" title="Buy the rest of a 100-card deck (owned cards first, basics free)">Deck cost</th>
+        <th data-sort="full" class="num" title="Buy every missing card of the list">Full list</th>
+      </tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
+  <button type="button" id="more" class="more" hidden>Show more</button>
+  <dialog id="detail"></dialog>
+  <footer>
+    Card lists and synergy from <a href="https://edhrec.com" target="_blank" rel="noopener">EDHREC</a>;
+    card data and EUR prices from <a href="https://scryfall.com" target="_blank" rel="noopener">Scryfall</a>.
+    Not affiliated with either.
+  </footer>
+`
+
+function pips(ci: string): string {
+  if (!ci) return '<span class="pip pip-C">C</span>'
+  return [...ci].map((c) => `<span class="pip pip-${c}">${c}</span>`).join('')
+}
+
+function priceCell(data: Data, idx: number): string {
+  const v = data.cards.eur[idx]
+  if (v == null) return '<span class="muted" title="No price on Scryfall">?</span>'
+  const approx = data.cards.est[idx] ? '<span title="Estimated from USD">~</span>' : ''
+  return approx + eur(v / 100)
+}
+
+// ---- scoring & table ----------------------------------------------------------
+
+function rescore() {
+  const data = state.data!
+  const owned = state.collection?.owned ?? new Set<number>()
+  const types = { land: data.landType, basic: data.basicType }
+  state.rows = data.commanders.commanders.map((c) => ({ c, s: scoreCommander(c, data.cards, owned, state.scope, types) }))
+  render()
+}
+
+function sortValue(r: Row, key: SortKey): number | string {
+  switch (key) {
+    case 'syn': return r.s.synPct
+    case 'raw': return r.s.rawPct
+    case 'deck': return r.s.deckCost
+    case 'full': return r.s.fullCost
+    case 'decks': return r.c.decks
+    case 'owned': return r.s.owned
+    case 'name': return r.c.name
+  }
+}
+
+function visibleRows(): Row[] {
+  const q = state.query.trim().toLowerCase()
+  const rows = state.rows.filter((r) => {
+    if (q && !r.c.name.toLowerCase().includes(q)) return false
+    if (state.ownedOnly && !r.s.cmdOwned) return false
+    if (state.colors.size && ![...r.c.ci].every((c) => state.colors.has(c))) return false
+    return true
+  })
+  const dir = state.asc ? 1 : -1
+  return rows.sort((a, b) => {
+    const va = sortValue(a, state.sort)
+    const vb = sortValue(b, state.sort)
+    const cmp = typeof va === 'string' ? va.localeCompare(vb as string) : va - (vb as number)
+    return cmp * dir || b.c.decks - a.c.decks
+  })
+}
+
+function render() {
+  const rows = visibleRows()
+  const tbody = $('#table tbody')
+  tbody.innerHTML = rows
+    .slice(0, state.shown)
+    .map((r, i) => {
+      const s = r.s
+      const warn = s.shortfall > 0 ? ` <span class="muted" title="List too short to fill ${s.shortfall} slots">+${s.shortfall}</span>` : ''
+      return `<tr data-slug="${esc(r.c.slug)}">
+        <td class="muted">${i + 1}</td>
+        <td><button type="button" class="link">${esc(r.c.name)}</button>${s.cmdOwned ? ' <span class="badge">owned</span>' : ''}</td>
+        <td class="nowrap">${pips(r.c.ci)}</td>
+        <td class="num">${r.c.decks.toLocaleString()}</td>
+        <td class="num strong">${pct(s.synPct)}</td>
+        <td class="num">${pct(s.rawPct)}</td>
+        <td class="num">${s.owned}/${s.total}</td>
+        <td class="num">${eur(s.deckCost)}${warn}</td>
+        <td class="num">${eur(s.fullCost)}</td>
+      </tr>`
+    })
+    .join('')
+  $('#more').hidden = rows.length <= state.shown
+  $('#more').textContent = `Show more (${rows.length - state.shown} left)`
+  document.querySelectorAll<HTMLElement>('th[data-sort]').forEach((th) => {
+    th.dataset.active = th.dataset.sort === state.sort ? (state.asc ? 'asc' : 'desc') : ''
+  })
+}
+
+function setSort(key: SortKey, asc = SORT_ASC[key]) {
+  state.sort = key
+  state.asc = asc
+  state.shown = PAGE
+  if (['syn', 'raw', 'deck', 'full'].includes(key)) $<HTMLSelectElement>('#rank').value = key
+  render()
+}
+
+// ---- collection ---------------------------------------------------------------
+
+function renderSummary() {
+  const col = state.collection
+  const el = $('#summary')
+  $('#empty').hidden = !!col
+  if (!col) {
+    el.hidden = true
+    return
+  }
+  const unmatchedQty = col.unmatched.reduce((n, u) => n + u.qty, 0)
+  el.hidden = false
+  el.innerHTML = `
+    <span><strong>${esc(col.fileName || 'Collection')}</strong></span>
+    <span>${col.cardCount.toLocaleString()} cards</span>
+    <span>${col.owned.size.toLocaleString()} unique matched</span>
+    ${col.ignored ? `<span class="muted">${col.ignored} tokens/art cards ignored</span>` : ''}
+    ${
+      col.unmatched.length
+        ? `<details><summary class="warn">${unmatchedQty} cards not recognised (${col.unmatched.length} names)</summary>
+            <ul class="unmatched">${col.unmatched.map((u) => `<li>${u.qty}× ${esc(u.name)} <span class="muted">${esc(u.set)}</span></li>`).join('')}</ul>
+          </details>`
+        : '<span class="ok">all cards recognised</span>'
+    }
+    <button type="button" id="clear" class="link">clear</button>`
+  $('#clear').onclick = () => {
+    state.collection = null
+    try { localStorage.removeItem(STORE_KEY) } catch { /* storage unavailable */ }
+    renderSummary()
+    rescore()
+  }
+}
+
+function saveCollection(col: Collection) {
+  // Store card names, not indices: indices change whenever the data is rebuilt.
+  const names = [...col.owned].map((i) => state.data!.cards.name[i])
+  try {
+    localStorage.setItem(STORE_KEY, JSON.stringify({ ...col, owned: names }))
+  } catch { /* storage full or blocked: the upload still works for this session */ }
+}
+
+function restoreCollection(data: Data): Collection | null {
+  try {
+    const raw = localStorage.getItem(STORE_KEY)
+    if (!raw) return null
+    const saved = JSON.parse(raw)
+    const owned = new Set<number>()
+    for (const n of saved.owned as string[]) {
+      const i = data.nameIndex.get(norm(n))
+      if (i !== undefined) owned.add(i)
+    }
+    return { ...saved, owned }
+  } catch {
+    return null
+  }
+}
+
+async function handleFile(file: File) {
+  const label = $('#upload-label')
+  label.textContent = 'Reading…'
+  try {
+    const rows = await parseCsv(file)
+    const col = matchRows(rows, state.data!, file.name)
+    state.collection = col
+    saveCollection(col)
+    renderSummary()
+    rescore()
+  } catch (e) {
+    alert(`Could not read ${file.name}: ${(e as Error).message}`)
+  } finally {
+    label.textContent = 'Upload ManaBox CSV'
+  }
+}
+
+// ---- detail view ----------------------------------------------------------------
+
+function cardRow(data: Data, l: ListCard, extra = ''): string {
+  const cards = data.cards
+  const name = cards.name[l.card]
+  const roles = cards.roles.filter((_, b) => cards.roles_mask[l.card] & (1 << b))
+  const src = l.src === 2 ? ' <span class="tag">budget</span>' : ''
+  return `<tr>
+    <td><a href="https://scryfall.com/search?q=${encodeURIComponent(`!"${name}"`)}" target="_blank" rel="noopener">${esc(name)}</a>${src}</td>
+    <td class="muted">${esc(cards.types[cards.type[l.card]])}</td>
+    <td class="muted small">${roles.join(', ')}</td>
+    <td class="num">${Math.round(l.inclusion * 100)}%</td>
+    <td class="num">${Math.round(l.synergy * 100)}%</td>
+    <td class="num">${priceCell(data, l.card)}</td>
+    ${extra}
+  </tr>`
+}
+
+const CARD_HEAD = '<tr><th>Card</th><th>Type</th><th>Roles</th><th class="num" title="Share of this commander\'s decks playing it">Played</th><th class="num">Synergy</th><th class="num">Price</th></tr>'
+
+function openDetail(slug: string) {
+  const data = state.data!
+  const row = state.rows.find((r) => r.c.slug === slug)
+  if (!row) return
+  const { c, s } = row
+  const owned = state.collection?.owned ?? new Set<number>()
+  const list = listCards(c, owned, state.scope)
+  const plan = deckPlan(c, list, data.cards, { land: data.landType, basic: data.basicType })
+  const roles = roleCoverage(list, data.cards)
+  const missing = list.filter((l) => !l.owned)
+  const have = list.filter((l) => l.owned)
+  const cmdParts = c.cmd.map((i) => `${esc(data.cards.name[i])} ${owned.has(i) ? '<span class="badge">owned</span>' : priceCell(data, i)}`)
+
+  const dlg = $<HTMLDialogElement>('#detail')
+  dlg.innerHTML = `
+    <div class="detail-head">
+      <div>
+        <h2>${esc(c.name)} ${pips(c.ci)}</h2>
+        <p class="sub">${c.decks.toLocaleString()} decks on EDHREC ·
+          <a href="https://edhrec.com/commanders/${esc(c.slug)}" target="_blank" rel="noopener">EDHREC page</a> ·
+          commander: ${cmdParts.join(' + ')}</p>
+      </div>
+      <button type="button" class="close" aria-label="Close">×</button>
+    </div>
+    <div class="tiles">
+      <div class="tile"><span>Synergy-weighted</span><strong>${pct(s.synPct)}</strong></div>
+      <div class="tile"><span>Cards owned</span><strong>${s.owned} / ${s.total}</strong></div>
+      <div class="tile"><span>Deck cost</span><strong>${eur(s.deckCost)}</strong></div>
+      <div class="tile"><span>Full list cost</span><strong>${eur(s.fullCost)}</strong></div>
+    </div>
+    ${s.unknownPrices ? `<p class="muted small">${s.unknownPrices} missing cards have no price and count as €0.</p>` : ''}
+    <h3>Role coverage</h3>
+    <div class="roles">
+      ${roles
+        .map((r, b) => {
+          const p = r.total ? (100 * r.owned) / r.total : 0
+          return `<div class="role"><span>${data.cards.roles[b]}</span>
+            <div class="bar"><div style="width:${p}%"></div></div>
+            <span class="num">${r.owned}/${r.total}</span></div>`
+        })
+        .join('')}
+    </div>
+    <h3>Deck plan</h3>
+    <p>${plan.slots} nonland slots: <strong>${plan.have.length}</strong> from your bulk,
+      <strong>${plan.buy.length}</strong> to buy${plan.shortfall ? `, ${plan.shortfall} not covered by the list` : ''}.
+      Lands: basics plus any owned lands.</p>
+    <table class="cards"><thead>${CARD_HEAD}</thead><tbody>${plan.buy.map((l) => cardRow(data, l)).join('')}</tbody></table>
+    <details>
+      <summary>All missing cards (${missing.length}), by weight</summary>
+      <table class="cards"><thead>${CARD_HEAD}</thead><tbody>${missing.map((l) => cardRow(data, l)).join('')}</tbody></table>
+    </details>
+    <details>
+      <summary>Owned cards (${have.length})</summary>
+      <table class="cards"><thead>${CARD_HEAD}</thead><tbody>${have.map((l) => cardRow(data, l)).join('')}</tbody></table>
+    </details>`
+  dlg.querySelector<HTMLButtonElement>('.close')!.onclick = () => dlg.close()
+  dlg.showModal()
+  dlg.scrollTop = 0
+}
+
+// ---- wiring ---------------------------------------------------------------------
+
+function wire() {
+  $<HTMLInputElement>('#file').onchange = (e) => {
+    const f = (e.target as HTMLInputElement).files?.[0]
+    if (f) handleFile(f)
+  }
+  const drop = $('#drop')
+  document.addEventListener('dragover', (e) => {
+    e.preventDefault()
+    drop.classList.add('drag')
+  })
+  document.addEventListener('dragleave', () => drop.classList.remove('drag'))
+  document.addEventListener('drop', (e) => {
+    e.preventDefault()
+    drop.classList.remove('drag')
+    const f = e.dataTransfer?.files?.[0]
+    if (f) handleFile(f)
+  })
+  $<HTMLSelectElement>('#rank').onchange = (e) => setSort((e.target as HTMLSelectElement).value as SortKey)
+  $<HTMLSelectElement>('#scope').onchange = (e) => {
+    state.scope = (e.target as HTMLSelectElement).value as Scope
+    rescore()
+  }
+  $<HTMLInputElement>('#q').oninput = (e) => {
+    state.query = (e.target as HTMLInputElement).value
+    state.shown = PAGE
+    render()
+  }
+  $<HTMLInputElement>('#owned-only').onchange = (e) => {
+    state.ownedOnly = (e.target as HTMLInputElement).checked
+    render()
+  }
+  $('#colors').onclick = (e) => {
+    const b = (e.target as HTMLElement).closest<HTMLButtonElement>('button[data-color]')
+    if (!b) return
+    const c = b.dataset.color!
+    if (state.colors.has(c)) state.colors.delete(c)
+    else state.colors.add(c)
+    b.setAttribute('aria-pressed', String(state.colors.has(c)))
+    render()
+  }
+  document.querySelectorAll<HTMLElement>('th[data-sort]').forEach((th) => {
+    th.onclick = () => {
+      const key = th.dataset.sort as SortKey
+      setSort(key, state.sort === key ? !state.asc : SORT_ASC[key])
+    }
+  })
+  $('#table tbody').onclick = (e) => {
+    const tr = (e.target as HTMLElement).closest<HTMLElement>('tr[data-slug]')
+    if (tr) openDetail(tr.dataset.slug!)
+  }
+  $('#more').onclick = () => {
+    state.shown += PAGE
+    render()
+  }
+  const dlg = $<HTMLDialogElement>('#detail')
+  dlg.onclick = (e) => {
+    if (e.target === dlg) dlg.close()
+  }
+}
+
+async function init() {
+  wire()
+  try {
+    const data = await loadData()
+    state.data = data
+    const m = data.commanders.meta
+    $('#meta').textContent = `${m.commanders.toLocaleString()} commanders · data built ${m.built_at.slice(0, 10)}`
+    state.collection = restoreCollection(data)
+    renderSummary()
+    rescore()
+  } catch (e) {
+    $('#meta').textContent = (e as Error).message
+  }
+}
+
+init()

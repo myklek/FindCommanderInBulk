@@ -1,0 +1,101 @@
+import { describe, expect, it } from 'vitest'
+import { matchRows } from './collection'
+import { buildNameIndex, type CardsData, type Commander, type Data } from './data'
+import { norm } from './names'
+import { deckPlan, listCards, roleCoverage, scoreCommander, weight } from './score'
+
+describe('norm (mirrors crawler/fcib/names.py)', () => {
+  it('strips accents, ligatures, curly quotes', () => {
+    expect(norm('Lim-Dûl the Necromancer')).toBe('lim-dul the necromancer')
+    expect(norm('Æther Vial')).toBe('aether vial')
+    expect(norm('Urza’s Saga')).toBe("urza's saga")
+  })
+  it('unifies split separators', () => {
+    expect(norm('Fire / Ice')).toBe('fire // ice')
+    expect(norm('Fire  //  Ice')).toBe('fire // ice')
+  })
+})
+
+// Types: 0 Creature, 1 Land, 2 Instant, 3 Basic
+const cards: CardsData = {
+  types: ['Creature', 'Land', 'Instant', 'Basic'],
+  roles: ['ramp', 'draw'],
+  name: ['Commander A', 'Sol Ring', 'Niche Synergy', 'Fire // Ice', 'Command Tower', 'Pricey', 'Unpriced', 'Dirge Bat'],
+  type: [0, 0, 0, 2, 1, 0, 0, 0],
+  ci: ['', '', '', 'R', '', '', '', 'B'],
+  eur: [500, 100, 50, 20, 30, 10000, null, 40],
+  est: [0, 0, 0, 0, 0, 0, 0, 0],
+  roles_mask: [0, 1, 2, 3, 0, 0, 0, 0],
+  alt: { 'Battra, Dark Destroyer': 7 },
+}
+
+function data(): Data {
+  return { cards, printings: { aaaaaaaaaaaa: 2, bbbbbbbbbbbb: -1 }, commanders: {} as never, nameIndex: buildNameIndex(cards), landType: 1, basicType: 3 }
+}
+
+describe('matchRows', () => {
+  const rows = [
+    { Name: 'Whatever', 'Scryfall ID': 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa', Quantity: '2', 'Set code': 'x' },
+    { Name: 'Treasure', 'Scryfall ID': 'bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb', Quantity: '3', 'Set code': 'tx' },
+    { Name: 'Fire', 'Scryfall ID': '', Quantity: '1', 'Set code': 'x' },
+    { Name: 'Battra, Dark Destroyer', 'Scryfall ID': '', Quantity: '1', 'Set code': 'x' },
+    { Name: 'Nonexistent Card', 'Scryfall ID': 'cccccccc-0000-0000-0000-000000000000', Quantity: '4', 'Set code': 'zzz' },
+  ]
+  it('matches by printing id, then face / flavor name, and reports the rest', () => {
+    const col = matchRows(rows, data())
+    expect([...col.owned].sort()).toEqual([2, 3, 7])
+    expect(col.ignored).toBe(3)
+    expect(col.cardCount).toBe(11)
+    expect(col.unmatched).toEqual([{ name: 'Nonexistent Card', set: 'zzz', qty: 4 }])
+  })
+  it('requires a Name column', () => {
+    expect(() => matchRows([{ Foo: 'x' }], data())).toThrow(/Name/)
+  })
+})
+
+const cmd: Commander = {
+  slug: 'a', name: 'Commander A', decks: 5000, rank: 1, ci: '', cmd: [0],
+  c: [1, 2, 3, 4, 5, 6],
+  s: [-20, 600, 100, 0, 50, 50],
+  i: [900, 400, 300, 800, 50, 50],
+  src: [1, 1, 3, 1, 2, 1],
+  sec: [0, 0, 0, 0, 0, 0],
+}
+const types = { land: 1, basic: 3 }
+
+describe('scoring', () => {
+  it('weights synergy over staples', () => {
+    expect(weight(0.6, 0.4)).toBeGreaterThan(weight(-0.02, 0.9))
+  })
+
+  it('synergy % rewards owning the niche card more than the staple', () => {
+    const niche = scoreCommander(cmd, cards, new Set([2]), 'both', types)
+    const staple = scoreCommander(cmd, cards, new Set([1]), 'both', types)
+    expect(niche.synPct).toBeGreaterThan(staple.synPct)
+    expect(niche.rawPct).toBeCloseTo(staple.rawPct)
+  })
+
+  it('scope filters by source page', () => {
+    expect(listCards(cmd, new Set(), 'main').map((l) => l.card).sort()).toEqual([1, 2, 3, 4, 6])
+    expect(listCards(cmd, new Set(), 'budget').map((l) => l.card).sort()).toEqual([3, 5])
+  })
+
+  it('costs: owned cards are free, lands skipped in deck plan, unknown prices counted', () => {
+    const s = scoreCommander(cmd, cards, new Set([1]), 'main', types)
+    // missing main-page cards: Niche 0.50 + Fire//Ice 0.20 + Command Tower 0.30 + Unpriced ? ; commander 5.00
+    expect(s.fullCost).toBeCloseTo(6.0)
+    expect(s.unknownPrices).toBe(1)
+    // deck plan buys nonland missing cards only: Niche + Fire//Ice + Unpriced (0) + commander
+    expect(s.deckCost).toBeCloseTo(5.7)
+    expect(s.cmdOwned).toBe(false)
+    const plan = deckPlan(cmd, listCards(cmd, new Set([1]), 'main'), cards, types)
+    expect(plan.slots).toBe(63)
+    expect(plan.have.map((l) => l.card)).toEqual([1])
+    expect(plan.shortfall).toBe(63 - 4)
+  })
+
+  it('role coverage counts owned vs total per role', () => {
+    const cov = roleCoverage(listCards(cmd, new Set([1, 3]), 'both'), cards)
+    expect(cov).toEqual([{ owned: 2, total: 2 }, { owned: 1, total: 2 }])
+  })
+})

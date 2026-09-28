@@ -25,7 +25,7 @@ Empty repo. Goal: static personal web app — upload ManaBox CSV of *unused* bul
 → Recommend thin own client on `json.edhrec.com/pages/commanders/<slug>.json` (+ `/budget.json`), using EDHREC's own slugs from its commander index; pyedhrec only as reference.
 
 ### Environment
-7. **EDHREC is blocked by this cloud sandbox's network policy** (403 on json.edhrec.com). Crawler must run on your machine, or the env network policy must allow edhrec.com.
+7. ~~EDHREC blocked by the cloud sandbox~~ → resolved: runs fine locally (honest UA, 200s).
 
 ### EDHREC data
 8. Unofficial/undocumented JSON; ToS gray zone → crawl slowly (~1 req/s), cache raw JSON, resumable, link back to EDHREC.
@@ -53,8 +53,16 @@ Empty repo. Goal: static personal web app — upload ManaBox CSV of *unused* bul
 24. 30k-row CSV parse in browser is fine (PapaParse, web worker if slow).
 25. Scryfall bulk (~150MB) only used offline to build a slim card table (oracle_id, name, EUR, type).
 
+## Verified findings (2026-09-28, live endpoints)
+- **Index**: `commanders/year.json` then flat `commanders/year-past2years-N.json` pages (via `more`), sorted by deck count → stop at cutoff. Covers the past 2 years only. **1,662 commanders > 1k decks** (~3.3k pages incl. budget).
+- **Pairs** are in the same index with alphabetical combined slugs (`commanders/thrasios-triton-hero-tymna-the-weaver.json`); pair pages nest both commanders under `card.cards`. `/pages/partners/…` → 403. Resolves #11.
+- **EDHREC card `id` = Scryfall printing id** → join on oracle_id; name only as fallback. Test crawl: 0 unresolved. Resolves most of #19/#20.
+- **Lists are capped** (~50 per category, ~300 cards/commander; main+budget union ~270–410).
+- Per card: `synergy`, `num_decks`, `potential_decks` → inclusion = num_decks / potential_decks.
+- Scryfall bulk is **JSONL** (`jsonl_download_uri`); `default_cards` 79 MB gz. **`oracle_tags` bulk** (Tagger) gives roles (ramp, removal, draw, …) → resolves #17.
+
 ## Architecture (v1)
-- `crawler/` (Python): Scryfall bulk → cards table; EDHREC commander index → filter ≥1k decks → fetch main + budget + pair pages → `data/*.json.gz`.
+- `crawler/` (Python, stdlib): Scryfall bulk → cards table; EDHREC commander index → filter >1k decks → fetch main + budget pages (pairs included) → `web/public/data/*.json`. 2–3 s between requests, 300-request budget per run, gz cache, resumable.
 - `web/` (TS/Vite): CSV upload → oracle_ids → score in-browser → sortable table + detail view (missing cards, prices, categories).
 
 ## Verification

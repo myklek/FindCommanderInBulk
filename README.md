@@ -1,0 +1,67 @@
+# Find Commander in Bulk
+
+Upload a ManaBox CSV of your bulk and rank every popular EDH commander by how
+much of its EDHREC card list you already own. Static site, no server: all
+scoring happens in the browser.
+
+## 1. Build the data (Python 3.10+, no dependencies)
+
+```bash
+cd crawler
+python3 -m fcib crawl          # fetches up to 300 EDHREC pages per run; re-run to continue
+python3 -m fcib build          # downloads Scryfall bulk data, writes web/public/data/*.json
+```
+
+The crawler is deliberately slow and polite:
+
+- one EDHREC request every 2–3 s (`--interval`), honest User-Agent;
+- at most 300 requests per run (`--max-requests`); every page is cached in
+  `crawler/cache/`, so runs resume where the last one stopped and never refetch;
+- stops by itself on repeated 403/429 responses.
+
+The full set (commanders and partner/background pairs with more than 1,000 decks) is
+about 1,660 commanders, or about 3,300 pages including budget pages. That takes about
+11 default runs, or one long run with `--max-requests 4000` (about 2.5 h).
+`build` works on whatever is cached so far. Useful flags: `--limit N` (top N
+commanders only), `--no-budget`, `--min-decks`.
+
+**Refresh** (manual): `python3 -m fcib crawl --max-age-days 7` refetches pages
+older than 7 days. Scryfall bulk data is refreshed automatically by `build` when
+Scryfall publishes a new file (daily); that is 1 API call plus the bulk downloads.
+
+## 2. Run the web app (Node 20+)
+
+```bash
+cd web
+npm install
+npm run dev        # http://localhost:5173
+npm test           # unit tests
+npm run build      # static site in web/dist (relative paths, host anywhere)
+```
+
+## Scoring
+
+- **Synergy-weighted %**: owned share of the list, each card weighted by
+  `max(synergy, 0) + 0.1 × inclusion`. This way staples like Sol Ring barely
+  move the ranking.
+- **Raw %**: owned cards / list cards (basic lands excluded).
+- **Deck cost**: the price of building a 100-card deck. Owned list cards fill
+  the 63 nonland slots first (62 for pairs), ordered by EDHREC inclusion. The
+  most-played missing cards fill the rest. Lands are basics plus owned lands and
+  count as free. An unowned commander is included in the cost.
+- **Full list cost**: every missing card of the list.
+
+Prices are the cheapest paper printing's Scryfall EUR price (Cardmarket). If a card
+has no EUR price, its USD price is converted at the median EUR/USD ratio of the data
+and shown with `~`. Cards with no price at all count as €0 and are flagged.
+
+"Card list" chooses EDHREC's main page, its budget page, or both. EDHREC caps each
+category at about 50 cards, so each list is about 300 cards, not every card
+ever played.
+
+## Data sources
+
+Card lists and synergy come from [EDHREC](https://edhrec.com) (unofficial JSON,
+used sparingly). Card data, prices and role tags (ramp, removal, …, from
+Scryfall Tagger) come from [Scryfall](https://scryfall.com) bulk data. Not
+affiliated with either.

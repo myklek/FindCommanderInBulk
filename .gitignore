@@ -1,0 +1,6 @@
+# crawler caches and generated data (regenerate with `python -m fcib all`)
+crawler/cache/
+crawler/out/
+web/public/data/
+__pycache__/
+.DS_Store
