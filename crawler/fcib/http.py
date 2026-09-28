@@ -1,13 +1,12 @@
-"""Polite HTTP client: honest User-Agent, rate limit, on-disk cache, request budget.
+"""Polite HTTP client: honest User-Agent, rate limit, SQLite page cache, request budget.
 
-Every successful response is cached on disk, so an interrupted crawl resumes
-where it stopped and repeated runs cost zero requests unless the cache is
-older than ``max_age_days``.
+Every response is stored in the `pages` table, so an interrupted crawl resumes
+where it stopped and repeated runs cost zero requests unless a page is older
+than ``max_age_days``.
 """
 
 from __future__ import annotations
 
-import gzip
 import json
 import os
 import random
@@ -16,6 +15,8 @@ import time
 import urllib.error
 import urllib.request
 from pathlib import Path
+
+from .db import PageStore
 
 USER_AGENT = "FindCommanderInBulk/0.1 (personal, non-commercial; slow crawler)"
 
@@ -31,14 +32,14 @@ class Blocked(Exception):
 class PoliteClient:
     def __init__(
         self,
-        cache_dir: Path,
+        store: PageStore,
         min_interval: float = 2.0,
         jitter: float = 1.0,
         max_requests: int | None = None,
         max_age_days: float | None = None,
         max_retries: int = 4,
     ) -> None:
-        self.cache_dir = cache_dir
+        self.store = store
         self.min_interval = min_interval
         self.jitter = jitter
         self.max_requests = max_requests
@@ -50,21 +51,12 @@ class PoliteClient:
 
     # -- cache -----------------------------------------------------------------
 
-    def _cache_path(self, key: str) -> Path:
-        return self.cache_dir / f"{key}.json.gz"
-
-    def _missing_path(self, key: str) -> Path:
-        return self.cache_dir / f"{key}.missing"
-
-    def _fresh(self, path: Path) -> bool:
-        if not path.exists():
-            return False
-        if self.max_age_days is None:
-            return True
-        return (time.time() - path.stat().st_mtime) < self.max_age_days * 86400
+    def _fresh(self, fetched_at: float) -> bool:
+        return self.max_age_days is None or (time.time() - fetched_at) < self.max_age_days * 86400
 
     def cached(self, key: str) -> bool:
-        return self._fresh(self._cache_path(key)) or self._fresh(self._missing_path(key))
+        row = self.store.get(key)
+        return row is not None and self._fresh(row["fetched_at"])
 
     # -- network ---------------------------------------------------------------
 
@@ -88,12 +80,9 @@ class PoliteClient:
         Returns None when the page does not exist (404/403 from EDHREC's S3-backed
         CDN); that outcome is cached too so it is not retried every run.
         """
-        path = self._cache_path(key)
-        if self._fresh(path):
-            with gzip.open(path, "rt", encoding="utf-8") as f:
-                return json.load(f)
-        if self._fresh(self._missing_path(key)):
-            return None
+        row = self.store.get(key)
+        if row is not None and self._fresh(row["fetched_at"]):
+            return PageStore.decode(row["body"]) if row["body"] is not None else None
 
         for attempt in range(self.max_retries + 1):
             try:
@@ -106,7 +95,7 @@ class PoliteClient:
                     self._consecutive_denied += 1
                     if self._consecutive_denied >= 5:
                         raise Blocked(f"{self._consecutive_denied} denied responses in a row; last {url}")
-                    self._write_missing(key)
+                    self.store.put(key, url, e.code, None)
                     return None
                 if e.code == 429 or e.code >= 500:
                     delay = _retry_after(e) or 30 * 2**attempt
@@ -122,17 +111,8 @@ class PoliteClient:
             raise Blocked(f"giving up on {url} after {self.max_retries} retries")
 
         data = json.loads(body)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        with gzip.open(tmp, "wt", encoding="utf-8") as f:
-            json.dump(data, f, separators=(",", ":"))
-        os.replace(tmp, path)
+        self.store.put(key, url, 200, data)
         return data
-
-    def _write_missing(self, key: str) -> None:
-        p = self._missing_path(key)
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.touch()
 
     def download(self, url: str, dest: Path) -> Path:
         """Stream a (large) file to ``dest`` unless it already exists."""

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import gzip
 import json
+import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .db import get_meta, now_iso, set_meta
 from .http import PoliteClient
 from .names import norm
 
@@ -193,11 +195,56 @@ class CardIndex:
         return None
 
 
-def build_card_db(client: PoliteClient, cache_dir: Path) -> tuple[dict[str, Card], set[str]]:
+def save_cards(conn: sqlite3.Connection, cards: dict[str, Card], ignored: set[str]) -> None:
+    with conn:
+        conn.execute("DELETE FROM printings")
+        conn.execute("DELETE FROM cards")
+        conn.executemany(
+            "INSERT INTO cards(oracle_id, name, type, basic, ci, eur, usd, roles, faces, alt_names) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            [
+                (c.oracle_id, c.name, c.type, int(c.basic), c.ci, c.eur, c.usd, c.roles,
+                 json.dumps(c.faces, ensure_ascii=False), json.dumps(sorted(c.alt_names), ensure_ascii=False))
+                for c in cards.values()
+            ],
+        )
+        conn.executemany(
+            "INSERT OR IGNORE INTO printings(printing_id, oracle_id) VALUES (?, ?)",
+            [(pid, c.oracle_id) for c in cards.values() for pid in c.printings] + [(pid, None) for pid in ignored],
+        )
+        set_meta(conn, "roles", ROLES)
+
+
+def load_cards_db(conn: sqlite3.Connection) -> tuple[dict[str, Card], set[str]]:
+    cards = {
+        r["oracle_id"]: Card(
+            oracle_id=r["oracle_id"], name=r["name"], type=r["type"], basic=bool(r["basic"]), ci=r["ci"],
+            eur=r["eur"], usd=r["usd"], roles=r["roles"],
+            faces=json.loads(r["faces"]), alt_names=set(json.loads(r["alt_names"])),
+        )
+        for r in conn.execute("SELECT * FROM cards")
+    }
+    ignored: set[str] = set()
+    for pid, oid in conn.execute("SELECT printing_id, oracle_id FROM printings"):
+        if oid is None:
+            ignored.add(pid)
+        elif oid in cards:
+            cards[oid].printings.append(pid)
+    return cards, ignored
+
+
+def refresh_cards(conn: sqlite3.Connection, client: PoliteClient, cache_dir: Path) -> bool:
+    """Reload the card tables when Scryfall has published new bulk files. Returns True if reloaded."""
     default_cards = fetch_bulk(client, cache_dir, "default_cards")
     oracle_tags = fetch_bulk(client, cache_dir, "oracle_tags")
+    source = f"{default_cards.name} {oracle_tags.name}"
+    if get_meta(conn, "scryfall_source") == source:
+        return False
     print("parsing Scryfall bulk data…")
     cards, ignored = load_cards(default_cards)
     apply_roles(cards, oracle_tags)
+    save_cards(conn, cards, ignored)
+    with conn:
+        set_meta(conn, "scryfall_source", source)
+        set_meta(conn, "scryfall_loaded_at", now_iso())
     print(f"{len(cards)} paper cards, {len(ignored)} token/art printings")
-    return cards, ignored
+    return True

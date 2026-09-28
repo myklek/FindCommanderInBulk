@@ -62,7 +62,7 @@ Empty repo. Goal: static personal web app — upload ManaBox CSV of *unused* bul
 - Scryfall bulk is **JSONL** (`jsonl_download_uri`); `default_cards` 79 MB gz. **`oracle_tags` bulk** (Tagger) gives roles (ramp, removal, draw, …) → resolves #17.
 
 ## Architecture (v1)
-- `crawler/` (Python, stdlib): Scryfall bulk → cards table; EDHREC commander index → filter >1k decks → fetch main + budget pages (pairs included) → `web/public/data/*.json`. 2–3 s between requests, 300-request budget per run, gz cache, resumable.
+- `crawler/` (Python, stdlib): Scryfall bulk → cards table; EDHREC commander index → filter >1k decks → fetch main + budget pages (pairs included) → SQLite `crawler/fcib.sqlite` (raw pages + cards/commanders/list tables) → exported `web/public/data/*.json`. 2–3 s between requests, 300-request budget per run, resumable.
 - `web/` (TS/Vite): CSV upload → oracle_ids → score in-browser → sortable table + detail view (missing cards, prices, categories).
 
 ## Verification

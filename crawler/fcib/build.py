@@ -1,17 +1,20 @@
-"""Combine the Scryfall card DB and cached EDHREC pages into the web app's JSON files."""
+"""Ingest cached EDHREC pages into SQLite, and export the web app's JSON from it."""
 
 from __future__ import annotations
 
 import json
+import sqlite3
 import statistics
-from datetime import datetime, timezone
 from pathlib import Path
 
-from .edhrec import CommanderPage, IndexEntry
-from .scryfall import ROLES, TYPE_ORDER, Card, CardIndex
+from . import edhrec
+from .db import now_iso
+from .edhrec import IndexEntry
+from .http import BudgetExhausted, PoliteClient
+from .scryfall import ROLES, TYPE_ORDER, Card, CardIndex, load_cards_db
 
 TYPES = TYPE_ORDER + ["Other", "Basic"]
-SRC_MAIN, SRC_BUDGET = 1, 2
+SRC = {"main": 1, "budget": 2}
 
 
 def eur_per_usd(cards: dict[str, Card]) -> float:
@@ -26,63 +29,111 @@ def _printing_key(printing_id: str) -> str:
     return printing_id.replace("-", "")[:12]
 
 
-def build(
-    cards: dict[str, Card],
-    ignored_printings: set[str],
-    commanders: list[tuple[IndexEntry, CommanderPage | None, CommanderPage | None]],
-    out_dir: Path,
-    report_path: Path,
-) -> dict:
+def _cached_page(client: PoliteClient, slug: str, budget: bool) -> tuple[bool, edhrec.CommanderPage | None]:
+    """(crawled?, page). A cache-only client raises BudgetExhausted for uncrawled pages."""
+    try:
+        return True, edhrec.fetch_commander(client, slug, budget)
+    except BudgetExhausted:
+        return False, None
+
+
+def ingest(conn: sqlite3.Connection, client: PoliteClient, entries: list[IndexEntry]) -> tuple[int, int]:
+    """Parse cached commander pages into commanders / commander_cards. Returns (ingested, not crawled)."""
+    cards, _ = load_cards_db(conn)
     index = CardIndex(cards)
+    ingested = not_crawled = 0
+    with conn:
+        conn.execute("UPDATE commanders SET in_index = 0")
+        for e in entries:
+            conn.execute(
+                """INSERT INTO commanders(slug, name, decks, rank, in_index) VALUES (?, ?, ?, ?, 1)
+                   ON CONFLICT(slug) DO UPDATE SET decks = excluded.decks, rank = excluded.rank, in_index = 1""",
+                (e.slug, e.name, e.decks, e.rank),
+            )
+            crawled, main = _cached_page(client, e.slug, False)
+            if not crawled:
+                not_crawled += 1
+                continue  # keep whatever an earlier ingest stored
+            _, budget = _cached_page(client, e.slug, True)
+            for table in ("commander_parts", "commander_cards", "unresolved"):
+                conn.execute(f"DELETE FROM {table} WHERE slug = ?", (e.slug,))
+            if main is not None:
+                for pos, (pid, name) in enumerate(zip(main.commander_ids, main.commander_names)):
+                    conn.execute(
+                        "INSERT INTO commander_parts(slug, position, name, oracle_id) VALUES (?, ?, ?, ?)",
+                        (e.slug, pos, name, index.resolve(pid, name)),
+                    )
+            for page_name, page in (("main", main), ("budget", budget)):
+                if page is None:
+                    continue
+                for pos, v in enumerate(page.cards):
+                    oid = index.resolve(v.printing_id, v.name)
+                    if oid is None:
+                        conn.execute(
+                            "INSERT INTO unresolved(slug, page, name, printing_id) VALUES (?, ?, ?, ?)",
+                            (e.slug, page_name, v.name, v.printing_id),
+                        )
+                        continue
+                    conn.execute(
+                        """INSERT OR IGNORE INTO commander_cards(slug, page, oracle_id, synergy, inclusion, section, position)
+                           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                        (e.slug, page_name, oid, v.synergy, v.inclusion, v.section, pos),
+                    )
+            conn.execute(
+                "UPDATE commanders SET name = ?, ci = ?, has_main = ?, has_budget = ?, ingested_at = ? WHERE slug = ?",
+                (
+                    " // ".join(main.commander_names) if main and main.commander_names else e.name,
+                    main.color_identity if main else "",
+                    int(main is not None),
+                    int(budget is not None),
+                    now_iso(),
+                    e.slug,
+                ),
+            )
+            ingested += 1
+    return ingested, not_crawled
+
+
+def export(conn: sqlite3.Connection, out_dir: Path, report_path: Path, limit: int | None = None) -> dict:
+    cards, ignored_printings = load_cards_db(conn)
     ordered = sorted(cards.values(), key=lambda c: c.name)
     idx_of = {c.oracle_id: i for i, c in enumerate(ordered)}
     rate = eur_per_usd(cards)
 
     sections: list[str] = []
     sec_idx: dict[str, int] = {}
-    unresolved: dict[str, int] = {}
     out_commanders = []
-
-    for entry, main, budget in commanders:
-        if main is None:
-            unresolved[f"(commander page missing) {entry.slug}"] = 1
-            continue
-        cmd_idx = []
-        for pid, name in zip(main.commander_ids, main.commander_names):
-            oid = index.resolve(pid, name)
-            if oid:
-                cmd_idx.append(idx_of[oid])
-            else:
-                unresolved[f"(commander) {name}"] = unresolved.get(f"(commander) {name}", 0) + 1
-
+    query = "SELECT * FROM commanders WHERE in_index = 1 AND has_main = 1 ORDER BY decks DESC, rank"
+    for cmd in conn.execute(query + (f" LIMIT {int(limit)}" if limit else "")).fetchall():
+        slug = cmd["slug"]
+        cmd_idx = [
+            idx_of[r["oracle_id"]]
+            for r in conn.execute("SELECT oracle_id FROM commander_parts WHERE slug = ? AND oracle_id IS NOT NULL ORDER BY position", (slug,))
+        ]
         merged: dict[int, list] = {}
-        for page, src in ((main, SRC_MAIN), (budget, SRC_BUDGET)):
-            if page is None:
+        rows = conn.execute(
+            "SELECT page, oracle_id, synergy, inclusion, section FROM commander_cards WHERE slug = ? ORDER BY page = 'budget', position",
+            (slug,),
+        )
+        for r in rows:
+            i = idx_of.get(r["oracle_id"])
+            if i is None or i in cmd_idx or cards[r["oracle_id"]].basic:
                 continue
-            for v in page.cards:
-                oid = index.resolve(v.printing_id, v.name)
-                if oid is None:
-                    unresolved[v.name] = unresolved.get(v.name, 0) + 1
-                    continue
-                i = idx_of[oid]
-                if i in cmd_idx or cards[oid].basic:
-                    continue
-                if v.section not in sec_idx:
-                    sec_idx[v.section] = len(sections)
-                    sections.append(v.section)
-                if i in merged:
-                    merged[i][2] |= src
-                else:
-                    merged[i] = [v.synergy, v.inclusion, src, sec_idx[v.section]]
-
+            if r["section"] not in sec_idx:
+                sec_idx[r["section"]] = len(sections)
+                sections.append(r["section"])
+            if i in merged:
+                merged[i][2] |= SRC[r["page"]]
+            else:
+                merged[i] = [r["synergy"], r["inclusion"], SRC[r["page"]], sec_idx[r["section"]]]
         ids = list(merged)
         out_commanders.append(
             {
-                "slug": entry.slug,
-                "name": " // ".join(main.commander_names) or entry.name,
-                "decks": entry.decks,
-                "rank": entry.rank,
-                "ci": main.color_identity,
+                "slug": slug,
+                "name": cmd["name"],
+                "decks": cmd["decks"],
+                "rank": cmd["rank"],
+                "ci": cmd["ci"],
                 "cmd": cmd_idx,
                 "c": ids,
                 "s": [round(merged[i][0] * 1000) for i in ids],
@@ -119,8 +170,19 @@ def build(
     # -1 marks tokens/emblems/art cards so the web app can skip them silently.
     printings = {_printing_key(pid): -1 for pid in ignored_printings}
     printings.update({_printing_key(pid): idx_of[c.oracle_id] for c in ordered for pid in c.printings})
+
+    unresolved: dict[str, int] = {}
+    for r in conn.execute(
+        """SELECT u.name, COUNT(*) AS n FROM unresolved u JOIN commanders c USING (slug)
+           WHERE c.in_index = 1 GROUP BY u.name ORDER BY n DESC"""
+    ):
+        unresolved[r["name"]] = r["n"]
+    for r in conn.execute("SELECT p.name FROM commander_parts p JOIN commanders c USING (slug) WHERE c.in_index = 1 AND p.oracle_id IS NULL"):
+        unresolved[f"(commander) {r['name']}"] = unresolved.get(f"(commander) {r['name']}", 0) + 1
+    missing_pages = [r["slug"] for r in conn.execute("SELECT slug FROM commanders WHERE in_index = 1 AND ingested_at IS NOT NULL AND has_main = 0")]
+
     meta = {
-        "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "built_at": now_iso(),
         "commanders": len(out_commanders),
         "cards": len(ordered),
         "eur_per_usd": round(rate, 4),
@@ -135,5 +197,5 @@ def build(
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
     with open(report_path, "w", encoding="utf-8") as f:
-        json.dump({"meta": meta, "unresolved": dict(sorted(unresolved.items(), key=lambda kv: -kv[1]))}, f, indent=1, ensure_ascii=False)
+        json.dump({"meta": meta, "missing_commander_pages": missing_pages, "unresolved": unresolved}, f, indent=1, ensure_ascii=False)
     return meta

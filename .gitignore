@@ -1,5 +1,6 @@
 # crawler caches and generated data (regenerate with `python -m fcib all`)
 crawler/cache/
+crawler/*.sqlite*
 crawler/out/
 web/public/data/
 __pycache__/

@@ -40,6 +40,14 @@ def _key(path: str) -> str:
     return "edhrec/" + path.removesuffix(".json")
 
 
+def page_path(slug: str, budget: bool = False) -> str:
+    return f"commanders/{slug}/budget.json" if budget else f"commanders/{slug}.json"
+
+
+def page_key(slug: str, budget: bool = False) -> str:
+    return _key(page_path(slug, budget))
+
+
 def iter_index(client: PoliteClient, min_decks: int):
     """Yield commanders (incl. partner/background pairs) with more than ``min_decks`` decks.
 
@@ -63,7 +71,7 @@ def iter_index(client: PoliteClient, min_decks: int):
 
 
 def fetch_commander(client: PoliteClient, slug: str, budget: bool = False) -> CommanderPage | None:
-    path = f"commanders/{slug}/budget.json" if budget else f"commanders/{slug}.json"
+    path = page_path(slug, budget)
     data = client.get_json(BASE + path, _key(path))
     return parse_commander(data) if data else None
 

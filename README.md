@@ -9,20 +9,40 @@ scoring happens in the browser.
 ```bash
 cd crawler
 python3 -m fcib crawl          # fetches up to 300 EDHREC pages per run; re-run to continue
-python3 -m fcib build          # downloads Scryfall bulk data, writes web/public/data/*.json
+python3 -m fcib build          # Scryfall bulk → DB, ingest EDHREC pages → DB, export web/public/data/*.json
+python3 -m fcib export         # only re-export the web JSON from the DB
 ```
+
+Everything lives in one SQLite database, `crawler/fcib.sqlite` (`--db` to change):
+
+| table | contents |
+|---|---|
+| `pages` | raw HTTP cache (zlib JSON), incl. 403/404 "missing" markers |
+| `cards`, `printings` | Scryfall paper cards by oracle_id (type, colors, cheapest EUR/USD, role bitmask); printing id → oracle_id (NULL = token/art card) |
+| `commanders`, `commander_parts` | EDHREC commanders/pairs (decks, rank, colors, crawl state) and their commander card(s) |
+| `commander_cards` | each commander's list: card, page (`main`/`budget`), synergy, inclusion, section |
+| `unresolved`, `meta` | EDHREC cards not matched to Scryfall; build metadata |
+
+```bash
+sqlite3 crawler/fcib.sqlite "SELECT c.name, COUNT(*) FROM commander_cards cc JOIN cards c USING (oracle_id)
+  GROUP BY oracle_id ORDER BY 2 DESC LIMIT 10"          # most-listed cards across commanders
+sqlite3 crawler/fcib.sqlite "SELECT COUNT(*), SUM(has_main) FROM commanders WHERE in_index = 1"   # crawl progress
+```
+
+Scryfall bulk files (~85 MB) stay as files in `crawler/cache/scryfall/`; the card tables
+are only rebuilt when Scryfall publishes new ones.
 
 The crawler is deliberately slow and polite:
 
 - one EDHREC request every 2–3 s (`--interval`), honest User-Agent;
-- at most 300 requests per run (`--max-requests`); every page is cached in
-  `crawler/cache/`, so runs resume where the last one stopped and never refetch;
+- at most 300 requests per run (`--max-requests`); every page is cached in the
+  `pages` table, so runs resume where the last one stopped and never refetch;
 - stops by itself on repeated 403/429 responses.
 
 The full set (commanders and partner/background pairs with more than 1,000 decks) is
 about 1,660 commanders, or about 3,300 pages including budget pages. That takes about
 11 default runs, or one long run with `--max-requests 4000` (about 2.5 h).
-`build` works on whatever is cached so far. Useful flags: `--limit N` (top N
+`build` works on whatever is cached so far and never makes EDHREC requests. Useful flags: `--limit N` (top N
 commanders only), `--no-budget`, `--min-decks`.
 
 **Refresh** (manual): `python3 -m fcib crawl --max-age-days 7` refetches pages
