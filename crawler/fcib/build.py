@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import statistics
 from pathlib import Path
@@ -44,17 +45,19 @@ def ingest(conn: sqlite3.Connection, client: PoliteClient, entries: list[IndexEn
     ingested = not_crawled = 0
     with conn:
         conn.execute("UPDATE commanders SET in_index = 0")
-        for e in entries:
-            conn.execute(
-                """INSERT INTO commanders(slug, name, decks, rank, in_index) VALUES (?, ?, ?, ?, 1)
-                   ON CONFLICT(slug) DO UPDATE SET decks = excluded.decks, rank = excluded.rank, in_index = 1""",
-                (e.slug, e.name, e.decks, e.rank),
-            )
-            crawled, main = _cached_page(client, e.slug, False)
-            if not crawled:
-                not_crawled += 1
-                continue  # keep whatever an earlier ingest stored
-            _, budget = _cached_page(client, e.slug, True)
+        conn.executemany(
+            """INSERT INTO commanders(slug, name, decks, rank, in_index) VALUES (?, ?, ?, ?, 1)
+               ON CONFLICT(slug) DO UPDATE SET decks = excluded.decks, rank = excluded.rank, in_index = 1""",
+            [(e.slug, e.name, e.decks, e.rank) for e in entries],
+        )
+    for e in entries:
+        crawled, main = _cached_page(client, e.slug, False)
+        if not crawled:
+            not_crawled += 1
+            continue  # keep whatever an earlier ingest stored
+        _, budget = _cached_page(client, e.slug, True)
+        # One short transaction per commander, so a crawl running in parallel never waits long for the lock.
+        with conn:
             for table in ("commander_parts", "commander_cards", "unresolved"):
                 conn.execute(f"DELETE FROM {table} WHERE slug = ?", (e.slug,))
             if main is not None:
@@ -90,7 +93,7 @@ def ingest(conn: sqlite3.Connection, client: PoliteClient, entries: list[IndexEn
                     e.slug,
                 ),
             )
-            ingested += 1
+        ingested += 1
     return ingested, not_crawled
 
 
@@ -191,9 +194,13 @@ def export(conn: sqlite3.Connection, out_dir: Path, report_path: Path, limit: in
     commanders_json = {"meta": meta, "sections": sections, "commanders": out_commanders}
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    for name, obj in (("cards.json", cards_json), ("printings.json", printings), ("commanders.json", commanders_json)):
-        with open(out_dir / name, "w", encoding="utf-8") as f:
+    # meta.json is written last and is what the web app polls to notice a new export.
+    files = (("cards.json", cards_json), ("printings.json", printings), ("commanders.json", commanders_json), ("meta.json", meta))
+    for name, obj in files:
+        tmp = out_dir / f".{name}.tmp"  # atomic replace: the web app may be reading while we export
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(obj, f, separators=(",", ":"), ensure_ascii=False)
+        os.replace(tmp, out_dir / name)
 
     report_path.parent.mkdir(parents=True, exist_ok=True)
     with open(report_path, "w", encoding="utf-8") as f:

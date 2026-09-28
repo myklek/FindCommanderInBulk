@@ -1,6 +1,6 @@
 import './style.css'
 import { matchRows, mergeCollections, parseCsv, type Collection } from './collection'
-import { loadData, type Commander, type Data } from './data'
+import { fetchMeta, loadData, type Commander, type Data } from './data'
 import { norm } from './names'
 import { deckPlan, listCards, roleCoverage, scoreCommander, type ListCard, type Scope, type Score } from './score'
 
@@ -400,16 +400,57 @@ function wire() {
   }
 }
 
+function showMeta(data: Data) {
+  const m = data.commanders.meta
+  const built = new Date(m.built_at)
+  $('#meta').textContent = `${m.commanders.toLocaleString()} commanders · data built ${built.toLocaleString()}`
+}
+
+/** Card indices can shift between exports, so carry the collection over by card name. */
+function remapCollection(col: Collection, from: Data, to: Data): Collection {
+  const owned = new Set<number>()
+  for (const i of col.owned) {
+    const j = to.nameIndex.get(norm(from.cards.name[i]))
+    if (j !== undefined) owned.add(j)
+  }
+  return { ...col, owned }
+}
+
+const POLL_MS = 60_000
+let reloading = false
+
+/** Pick up a new export (e.g. while the crawler is still running) without a page reload. */
+async function checkForUpdate() {
+  if (reloading || document.hidden || !state.data) return
+  const meta = await fetchMeta()
+  if (!meta || meta.built_at === state.data.commanders.meta.built_at) return
+  reloading = true
+  try {
+    const old = state.data
+    const data = await loadData()
+    state.data = data
+    if (state.collection) state.collection = remapCollection(state.collection, old, data)
+    showMeta(data)
+    renderSummary()
+    rescore()
+  } catch {
+    /* export in progress or server gone; try again next tick */
+  } finally {
+    reloading = false
+  }
+}
+
 async function init() {
   wire()
   try {
     const data = await loadData()
     state.data = data
-    const m = data.commanders.meta
-    $('#meta').textContent = `${m.commanders.toLocaleString()} commanders · data built ${m.built_at.slice(0, 10)}`
+    showMeta(data)
     state.collection = restoreCollection(data)
     renderSummary()
     rescore()
+    setInterval(checkForUpdate, POLL_MS)
+    document.addEventListener('visibilitychange', checkForUpdate)
   } catch (e) {
     $('#meta').textContent = (e as Error).message
   }

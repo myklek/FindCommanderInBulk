@@ -78,10 +78,22 @@ export function printingKey(scryfallId: string): string {
   return scryfallId.replaceAll('-', '').slice(0, 12).toLowerCase()
 }
 
+const DATA_BASE = import.meta.env.BASE_URL + 'data/'
+
+/** Small file rewritten on every export; polled to pick up new data. */
+export async function fetchMeta(): Promise<Meta | null> {
+  try {
+    const r = await fetch(DATA_BASE + 'meta.json', { cache: 'no-store' })
+    return r.ok ? ((await r.json()) as Meta) : null
+  } catch {
+    return null
+  }
+}
+
 export async function loadData(): Promise<Data> {
-  const base = import.meta.env.BASE_URL + 'data/'
+  const base = DATA_BASE
   const get = async <T>(f: string): Promise<T> => {
-    const r = await fetch(base + f)
+    const r = await fetch(base + f, { cache: 'no-cache' })
     if (!r.ok) throw new Error(`${f}: HTTP ${r.status} — run the crawler build first`)
     return r.json() as Promise<T>
   }
