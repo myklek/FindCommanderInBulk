@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { matchRows } from './collection'
+import { matchRows, mergeCollections } from './collection'
 import { buildNameIndex, type CardsData, type Commander, type Data } from './data'
 import { norm } from './names'
 import { deckPlan, listCards, roleCoverage, scoreCommander, weight } from './score'
@@ -47,6 +47,15 @@ describe('matchRows', () => {
     expect(col.ignored).toBe(3)
     expect(col.cardCount).toBe(11)
     expect(col.unmatched).toEqual([{ name: 'Nonexistent Card', set: 'zzz', qty: 4 }])
+  })
+  it('merges several uploads', () => {
+    const a = matchRows(rows.slice(0, 3), data(), 'a.csv')
+    const b = matchRows([...rows.slice(2), rows[4]], data(), 'b.csv')
+    const m = mergeCollections([a, b])
+    expect(m.fileName).toBe('a.csv + b.csv')
+    expect([...m.owned].sort()).toEqual([2, 3, 7])
+    expect(m.cardCount).toBe(a.cardCount + b.cardCount)
+    expect(m.unmatched).toEqual([{ name: 'Nonexistent Card', set: 'zzz', qty: 8 }])
   })
   it('requires a Name column', () => {
     expect(() => matchRows([{ Foo: 'x' }], data())).toThrow(/Name/)

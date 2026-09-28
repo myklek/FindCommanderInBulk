@@ -1,5 +1,5 @@
 import './style.css'
-import { matchRows, parseCsv, type Collection } from './collection'
+import { matchRows, mergeCollections, parseCsv, type Collection } from './collection'
 import { loadData, type Commander, type Data } from './data'
 import { norm } from './names'
 import { deckPlan, listCards, roleCoverage, scoreCommander, type ListCard, type Scope, type Score } from './score'
@@ -40,8 +40,8 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       <p class="sub" id="meta">Loading card data…</p>
     </div>
     <label class="upload" id="drop">
-      <input type="file" id="file" accept=".csv,text/csv" hidden />
-      <span id="upload-label">Upload ManaBox CSV</span>
+      <input type="file" id="file" accept=".csv,text/csv" multiple hidden />
+      <span id="upload-label">Upload ManaBox CSV(s)</span>
     </label>
   </header>
   <section id="summary" class="summary" hidden></section>
@@ -237,20 +237,26 @@ function restoreCollection(data: Data): Collection | null {
   }
 }
 
-async function handleFile(file: File) {
+async function handleFiles(files: File[]) {
+  if (!files.length) return
   const label = $('#upload-label')
   label.textContent = 'Reading…'
+  let current = ''
   try {
-    const rows = await parseCsv(file)
-    const col = matchRows(rows, state.data!, file.name)
+    const cols: Collection[] = []
+    for (const file of files) {
+      current = file.name
+      cols.push(matchRows(await parseCsv(file), state.data!, file.name))
+    }
+    const col = mergeCollections(cols)
     state.collection = col
     saveCollection(col)
     renderSummary()
     rescore()
   } catch (e) {
-    alert(`Could not read ${file.name}: ${(e as Error).message}`)
+    alert(`Could not read ${current}: ${(e as Error).message}`)
   } finally {
-    label.textContent = 'Upload ManaBox CSV'
+    label.textContent = 'Upload ManaBox CSV(s)'
   }
 }
 
@@ -338,8 +344,7 @@ function openDetail(slug: string) {
 
 function wire() {
   $<HTMLInputElement>('#file').onchange = (e) => {
-    const f = (e.target as HTMLInputElement).files?.[0]
-    if (f) handleFile(f)
+    handleFiles([...((e.target as HTMLInputElement).files ?? [])])
   }
   const drop = $('#drop')
   document.addEventListener('dragover', (e) => {
@@ -350,8 +355,7 @@ function wire() {
   document.addEventListener('drop', (e) => {
     e.preventDefault()
     drop.classList.remove('drag')
-    const f = e.dataTransfer?.files?.[0]
-    if (f) handleFile(f)
+    handleFiles([...(e.dataTransfer?.files ?? [])])
   })
   $<HTMLSelectElement>('#rank').onchange = (e) => setSort((e.target as HTMLSelectElement).value as SortKey)
   $<HTMLSelectElement>('#scope').onchange = (e) => {

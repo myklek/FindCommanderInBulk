@@ -20,6 +20,24 @@ export interface Collection {
 
 export type Row = Record<string, string>
 
+/** Union of several uploads (e.g. one ManaBox export per binder). */
+export function mergeCollections(cols: Collection[]): Collection {
+  const unmatched = new Map<string, Unmatched>()
+  for (const u of cols.flatMap((c) => c.unmatched)) {
+    const key = `${u.name}|${u.set}`
+    const prev = unmatched.get(key)
+    unmatched.set(key, prev ? { ...prev, qty: prev.qty + u.qty } : { ...u })
+  }
+  return {
+    fileName: cols.map((c) => c.fileName).join(' + '),
+    rows: cols.reduce((n, c) => n + c.rows, 0),
+    cardCount: cols.reduce((n, c) => n + c.cardCount, 0),
+    owned: new Set(cols.flatMap((c) => [...c.owned])),
+    ignored: cols.reduce((n, c) => n + c.ignored, 0),
+    unmatched: [...unmatched.values()].sort((a, b) => b.qty - a.qty || a.name.localeCompare(b.name)),
+  }
+}
+
 export function parseCsv(file: File): Promise<Row[]> {
   return new Promise((resolve, reject) => {
     Papa.parse<Row>(file, {
