@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { matchRows, mergeCollections } from './collection'
 import { buildNameIndex, type CardsData, type Commander, type Data } from './data'
 import { norm } from './names'
-import { deckPlan, excludeByPrice, listCards, parseMaxPrice, roleCoverage, scoreCommander, weight } from './score'
+import { deckPlan, excludeMissing, listCards, parseNumberBox, roleCoverage, scoreCommander, weight } from './score'
 
 describe('norm (mirrors crawler/fcib/names.py)', () => {
   it('strips accents, ligatures, curly quotes', () => {
@@ -110,21 +110,22 @@ describe('scoring', () => {
   })
 })
 
-describe('price exclusion', () => {
+describe('filters', () => {
   it('parses the price box', () => {
-    expect(parseMaxPrice('')).toBeNull()
-    expect(parseMaxPrice('  ')).toBeNull()
-    expect(parseMaxPrice('10')).toBe(10)
-    expect(parseMaxPrice('2,5')).toBe(2.5)
-    expect(parseMaxPrice('0')).toBe(0)
-    expect(parseMaxPrice('10+')).toBe('invalid')
-    expect(parseMaxPrice('-1')).toBe('invalid')
+    expect(parseNumberBox('')).toBeNull()
+    expect(parseNumberBox('  ')).toBeNull()
+    expect(parseNumberBox('10')).toBe(10)
+    expect(parseNumberBox('2,5')).toBe(2.5)
+    expect(parseNumberBox('0')).toBe(0)
+    expect(parseNumberBox('10+')).toBe('invalid')
+    expect(parseNumberBox('-1')).toBe('invalid')
+    expect(parseNumberBox('-5', true)).toBe(-5)
   })
 
   it('drops only missing, priced cards above the max', () => {
     // Pricey (idx 5, €100) is missing; Sol Ring (idx 1, €1) owned; Unpriced (idx 6) missing
     const list = listCards(cmd, new Set([1]), 'both')
-    const { kept, excluded } = excludeByPrice(list, cards, 0.5)
+    const { kept, excluded } = excludeMissing(list, cards, { maxPrice: 0.5, minSynergy: null })
     expect(excluded.map((l) => l.card)).toEqual([5])
     expect(kept.map((l) => l.card)).toContain(1) // owned €1 card stays
     expect(kept.map((l) => l.card)).toContain(6) // unknown price stays
@@ -132,11 +133,25 @@ describe('price exclusion', () => {
 
   it('changes scores and costs', () => {
     const base = scoreCommander(cmd, cards, new Set([1]), 'both', types)
-    const cut = scoreCommander(cmd, cards, new Set([1]), 'both', types, 50)
+    const cut = scoreCommander(cmd, cards, new Set([1]), 'both', types, { maxPrice: 50, minSynergy: null })
     expect(cut.total).toBe(base.total - 1)
     expect(cut.excluded).toBe(1)
     expect(cut.excludedCost).toBeCloseTo(100)
     expect(cut.fullCost).toBeCloseTo(base.fullCost - 100)
     expect(cut.rawPct).toBeGreaterThan(base.rawPct)
+  })
+
+  it('drops missing low-synergy cards, keeps owned ones', () => {
+    // synergy %: Sol Ring -2 (owned), Niche 60, Fire//Ice 10, Command Tower 0, Pricey 5, Unpriced 5
+    const list = listCards(cmd, new Set([1]), 'both')
+    const { kept, excluded } = excludeMissing(list, cards, { maxPrice: null, minSynergy: 6 })
+    expect(excluded.map((l) => l.card).sort()).toEqual([4, 5, 6])
+    expect(kept.map((l) => l.card).sort()).toEqual([1, 2, 3])
+  })
+
+  it('combines both filters', () => {
+    const { excluded } = excludeMissing(listCards(cmd, new Set(), 'both'), cards, { maxPrice: 0.4, minSynergy: 50 })
+    // everything but Niche (60%, €0.50) fails synergy; Niche fails price
+    expect(excluded.length).toBe(6)
   })
 })

@@ -3,15 +3,14 @@ import { matchRows, mergeCollections, parseCsv, type Collection } from './collec
 import { fetchMeta, imageUrl, loadData, type Commander, type Data } from './data'
 import { norm } from './names'
 import {
-  deckPlan, excludeByPrice, listCards, parseMaxPrice, roleCoverage, scoreCommander,
-  type ListCard, type Scope, type Score,
+  deckPlan, excludeMissing, listCards, parseNumberBox, roleCoverage, scoreCommander,
+  type Filters, type ListCard, type Scope, type Score,
 } from './score'
 
 type SortKey = 'syn' | 'raw' | 'deck' | 'full' | 'decks' | 'name' | 'owned'
 const SORT_ASC: Record<SortKey, boolean> = { syn: false, raw: false, deck: true, full: true, decks: false, name: true, owned: false }
 const PAGE = 100
 const STORE_KEY = 'fcib.collection.v1'
-const PRICE_KEY = 'fcib.maxPrice'
 const COLORS = ['W', 'U', 'B', 'R', 'G'] as const
 
 interface Row {
@@ -30,7 +29,7 @@ const state = {
   ownedOnly: false,
   shown: PAGE,
   rows: [] as Row[],
-  maxPrice: null as number | null,
+  filters: { maxPrice: null, minSynergy: null } as Filters,
 }
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!
@@ -73,6 +72,10 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     <label title="Missing cards priced above this are left out of every list: scores, deck plan and costs. Cards you own always count.">
       Ignore missing cards above €
       <input type="text" id="price" inputmode="decimal" placeholder="e.g. 10" size="6" autocomplete="off" />
+    </label>
+    <label title="Missing cards with lower EDHREC synergy are left out of every list (e.g. 0 drops negative-synergy staples). Cards you own always count.">
+      Ignore missing cards with synergy below
+      <input type="text" id="min-syn" inputmode="decimal" placeholder="e.g. 10" size="5" autocomplete="off" /> %
     </label>
     <label class="check"><input type="checkbox" id="owned-only" /> Commander owned</label>
   </section>
@@ -120,7 +123,7 @@ function rescore() {
   const data = state.data!
   const owned = state.collection?.owned ?? new Set<number>()
   const types = { land: data.landType, basic: data.basicType }
-  state.rows = data.commanders.commanders.map((c) => ({ c, s: scoreCommander(c, data.cards, owned, state.scope, types, state.maxPrice) }))
+  state.rows = data.commanders.commanders.map((c) => ({ c, s: scoreCommander(c, data.cards, owned, state.scope, types, state.filters) }))
   render()
 }
 
@@ -295,7 +298,7 @@ function openDetail(slug: string) {
   if (!row) return
   const { c, s } = row
   const owned = state.collection?.owned ?? new Set<number>()
-  const { kept: list, excluded } = excludeByPrice(listCards(c, owned, state.scope), data.cards, state.maxPrice)
+  const { kept: list, excluded } = excludeMissing(listCards(c, owned, state.scope), data.cards, state.filters)
   const plan = deckPlan(c, list, data.cards, { land: data.landType, basic: data.basicType })
   const roles = roleCoverage(list, data.cards)
   const missing = list.filter((l) => !l.owned)
@@ -348,7 +351,7 @@ function openDetail(slug: string) {
     </details>
     ${excluded.length
       ? `<details>
-          <summary>Ignored by price (${excluded.length} cards, ${eur(s.excludedCost)})</summary>
+          <summary>Ignored by filters (${excluded.length} cards, ${eur(s.excludedCost)})</summary>
           <table class="cards"><thead>${CARD_HEAD}</thead><tbody>${excluded.map((l) => cardRow(data, l)).join('')}</tbody></table>
         </details>`
       : ''}`
@@ -406,6 +409,26 @@ function wirePreview() {
 
 // ---- wiring ---------------------------------------------------------------------
 
+/** Number box → filter value; remembered per browser, rescoring as you type. */
+function bindFilterBox(sel: string, storeKey: string, allowNegative: boolean, set: (v: number | null) => void) {
+  const input = $<HTMLInputElement>(sel)
+  let timer = 0
+  const apply = () => {
+    const v = parseNumberBox(input.value, allowNegative)
+    input.classList.toggle('invalid', v === 'invalid')
+    if (v === 'invalid') return
+    set(v)
+    try { localStorage.setItem(storeKey, input.value) } catch { /* storage unavailable */ }
+    if (state.data) rescore()
+  }
+  try { input.value = localStorage.getItem(storeKey) ?? '' } catch { /* storage unavailable */ }
+  apply()
+  input.oninput = () => {
+    clearTimeout(timer)
+    timer = window.setTimeout(apply, 250)
+  }
+}
+
 function wire() {
   wirePreview()
   $<HTMLInputElement>('#file').onchange = (e) => {
@@ -432,22 +455,8 @@ function wire() {
     state.shown = PAGE
     render()
   }
-  const priceInput = $<HTMLInputElement>('#price')
-  let priceTimer = 0
-  const applyPrice = () => {
-    const r = parseMaxPrice(priceInput.value)
-    priceInput.classList.toggle('invalid', r === 'invalid')
-    if (r === 'invalid') return
-    state.maxPrice = r
-    try { localStorage.setItem(PRICE_KEY, priceInput.value) } catch { /* storage unavailable */ }
-    if (state.data) rescore()
-  }
-  try { priceInput.value = localStorage.getItem(PRICE_KEY) ?? '' } catch { /* storage unavailable */ }
-  applyPrice()
-  priceInput.oninput = () => {
-    clearTimeout(priceTimer)
-    priceTimer = window.setTimeout(applyPrice, 250)
-  }
+  bindFilterBox('#price', 'fcib.maxPrice', false, (v) => (state.filters = { ...state.filters, maxPrice: v }))
+  bindFilterBox('#min-syn', 'fcib.minSynergy', true, (v) => (state.filters = { ...state.filters, minSynergy: v }))
   $<HTMLInputElement>('#owned-only').onchange = (e) => {
     state.ownedOnly = (e.target as HTMLInputElement).checked
     render()

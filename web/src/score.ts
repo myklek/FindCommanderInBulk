@@ -34,7 +34,7 @@ export interface Score {
   /** Nonland slots the list cannot fill even with every card bought. */
   shortfall: number
   cmdOwned: boolean
-  /** Missing cards left out of the list for costing more than the max price, and their total cost. */
+  /** Missing cards left out of the list by the filters, and their total cost. */
   excluded: number
   excludedCost: number
 }
@@ -75,22 +75,33 @@ export function price(cards: CardsData, idx: number): number | null {
   return v == null ? null : v / 100
 }
 
-/** Parse the price box: a plain number in € (comma decimals ok). null = empty, 'invalid' otherwise. */
-export function parseMaxPrice(text: string): number | null | 'invalid' {
+/** Parse a filter box: a plain number (comma decimals ok). null = empty, 'invalid' otherwise. */
+export function parseNumberBox(text: string, allowNegative = false): number | null | 'invalid' {
   const t = text.trim().replace(',', '.')
   if (!t) return null
   const n = Number(t)
-  return Number.isFinite(n) && n >= 0 ? n : 'invalid'
+  return Number.isFinite(n) && (allowNegative || n >= 0) ? n : 'invalid'
 }
 
-/** Split off missing cards priced above `maxPrice` €. Owned and unpriced cards are always kept. */
-export function excludeByPrice(list: ListCard[], cards: CardsData, maxPrice: number | null) {
-  if (maxPrice == null) return { kept: list, excluded: [] as ListCard[] }
+/** Which missing cards to leave out of the lists. Owned cards always count. */
+export interface Filters {
+  /** € — drop missing cards priced above this (unpriced cards are kept). */
+  maxPrice: number | null
+  /** Percent, as EDHREC shows it — drop missing cards with lower synergy. */
+  minSynergy: number | null
+}
+export const NO_FILTERS: Filters = { maxPrice: null, minSynergy: null }
+
+/** Split off missing cards that fail a filter. */
+export function excludeMissing(list: ListCard[], cards: CardsData, f: Filters) {
+  if (f.maxPrice == null && f.minSynergy == null) return { kept: list, excluded: [] as ListCard[] }
   const kept: ListCard[] = []
   const excluded: ListCard[] = []
   for (const l of list) {
     const p = l.owned ? null : price(cards, l.card)
-    if (p != null && p > maxPrice) excluded.push(l)
+    const tooPricey = f.maxPrice != null && p != null && p > f.maxPrice
+    const lowSynergy = !l.owned && f.minSynergy != null && l.synergy * 100 < f.minSynergy
+    if (tooPricey || lowSynergy) excluded.push(l)
     else kept.push(l)
   }
   return { kept, excluded }
@@ -116,9 +127,9 @@ export function scoreCommander(
   owned: Set<number>,
   scope: Scope,
   types: CardTypes,
-  maxPrice: number | null = null,
+  filters: Filters = NO_FILTERS,
 ): Score {
-  const { kept: list, excluded } = excludeByPrice(listCards(c, owned, scope), cards, maxPrice)
+  const { kept: list, excluded } = excludeMissing(listCards(c, owned, scope), cards, filters)
   let wOwned = 0
   let wTotal = 0
   let nOwned = 0
