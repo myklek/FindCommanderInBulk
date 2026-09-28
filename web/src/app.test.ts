@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { matchRows, mergeCollections } from './collection'
 import { buildNameIndex, type CardsData, type Commander, type Data } from './data'
 import { norm } from './names'
-import { deckPlan, excludeMissing, listCards, parseNumberBox, roleCoverage, scoreCommander, weight } from './score'
+import { applyFilters, deckPlan, listCards, parseNumberBox, roleCoverage, scoreCommander, weight } from './score'
 
 describe('norm (mirrors crawler/fcib/names.py)', () => {
   it('strips accents, ligatures, curly quotes', () => {
@@ -125,7 +125,7 @@ describe('filters', () => {
   it('drops only missing, priced cards above the max', () => {
     // Pricey (idx 5, €100) is missing; Sol Ring (idx 1, €1) owned; Unpriced (idx 6) missing
     const list = listCards(cmd, new Set([1]), 'both')
-    const { kept, excluded } = excludeMissing(list, cards, { maxPrice: 0.5, minSynergy: null })
+    const { kept, excluded } = applyFilters(list, cards, { maxPrice: 0.5, minSynergy: null })
     expect(excluded.map((l) => l.card)).toEqual([5])
     expect(kept.map((l) => l.card)).toContain(1) // owned €1 card stays
     expect(kept.map((l) => l.card)).toContain(6) // unknown price stays
@@ -141,16 +141,19 @@ describe('filters', () => {
     expect(cut.rawPct).toBeGreaterThan(base.rawPct)
   })
 
-  it('drops missing low-synergy cards, keeps owned ones', () => {
+  it('drops low-synergy cards, owned ones included', () => {
     // synergy %: Sol Ring -2 (owned), Niche 60, Fire//Ice 10, Command Tower 0, Pricey 5, Unpriced 5
     const list = listCards(cmd, new Set([1]), 'both')
-    const { kept, excluded } = excludeMissing(list, cards, { maxPrice: null, minSynergy: 6 })
-    expect(excluded.map((l) => l.card).sort()).toEqual([4, 5, 6])
-    expect(kept.map((l) => l.card).sort()).toEqual([1, 2, 3])
+    const { kept, excluded } = applyFilters(list, cards, { maxPrice: null, minSynergy: 6 })
+    expect(excluded.map((l) => l.card).sort()).toEqual([1, 4, 5, 6])
+    expect(kept.map((l) => l.card).sort()).toEqual([2, 3])
+    const s = scoreCommander(cmd, cards, new Set([1]), 'both', types, { maxPrice: null, minSynergy: 6 })
+    expect(s.owned).toBe(0)
+    expect(s.excludedCost).toBeCloseTo(0.3 + 100) // owned Sol Ring not counted
   })
 
   it('combines both filters', () => {
-    const { excluded } = excludeMissing(listCards(cmd, new Set(), 'both'), cards, { maxPrice: 0.4, minSynergy: 50 })
+    const { excluded } = applyFilters(listCards(cmd, new Set(), 'both'), cards, { maxPrice: 0.4, minSynergy: 50 })
     // everything but Niche (60%, €0.50) fails synergy; Niche fails price
     expect(excluded.length).toBe(6)
   })

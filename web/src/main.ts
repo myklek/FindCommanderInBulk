@@ -3,7 +3,7 @@ import { matchRows, mergeCollections, parseCsv, type Collection } from './collec
 import { fetchMeta, imageUrl, loadData, type Commander, type Data } from './data'
 import { norm } from './names'
 import {
-  deckPlan, excludeMissing, listCards, parseNumberBox, roleCoverage, scoreCommander,
+  applyFilters, deckPlan, listCards, parseNumberBox, roleCoverage, scoreCommander,
   type Filters, type ListCard, type Scope, type Score,
 } from './score'
 
@@ -73,8 +73,8 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       Ignore missing cards above €
       <input type="text" id="price" inputmode="decimal" placeholder="e.g. 10" size="6" autocomplete="off" />
     </label>
-    <label title="Missing cards with lower EDHREC synergy are left out of every list (e.g. 0 drops negative-synergy staples). Cards you own always count.">
-      Ignore missing cards with synergy below
+    <label title="Cards with lower EDHREC synergy are left out of every list, including cards you own (e.g. 0 drops negative-synergy staples).">
+      Ignore cards with synergy below
       <input type="text" id="min-syn" inputmode="decimal" placeholder="e.g. 10" size="5" autocomplete="off" /> %
     </label>
     <label class="check"><input type="checkbox" id="owned-only" /> Commander owned</label>
@@ -298,7 +298,7 @@ function openDetail(slug: string) {
   if (!row) return
   const { c, s } = row
   const owned = state.collection?.owned ?? new Set<number>()
-  const { kept: list, excluded } = excludeMissing(listCards(c, owned, state.scope), data.cards, state.filters)
+  const { kept: list, excluded } = applyFilters(listCards(c, owned, state.scope), data.cards, state.filters)
   const plan = deckPlan(c, list, data.cards, { land: data.landType, basic: data.basicType })
   const roles = roleCoverage(list, data.cards)
   const missing = list.filter((l) => !l.owned)
@@ -351,7 +351,7 @@ function openDetail(slug: string) {
     </details>
     ${excluded.length
       ? `<details>
-          <summary>Ignored by filters (${excluded.length} cards, ${eur(s.excludedCost)})</summary>
+          <summary>Ignored by filters (${excluded.length} cards${excluded.some((l) => l.owned) ? `, ${excluded.filter((l) => l.owned).length} owned` : ''}; missing ones ${eur(s.excludedCost)})</summary>
           <table class="cards"><thead>${CARD_HEAD}</thead><tbody>${excluded.map((l) => cardRow(data, l)).join('')}</tbody></table>
         </details>`
       : ''}`

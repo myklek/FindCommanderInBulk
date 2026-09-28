@@ -75,11 +75,11 @@ Prices are the cheapest paper printing's Scryfall EUR price (Cardmarket). If a c
 has no EUR price, its USD price is converted at the median EUR/USD ratio of the data
 and shown with `~`. Cards with no price at all count as €0 and are flagged.
 
-**Filters** drop *missing* cards from every list before scoring (owned cards always count;
-the detail view lists what was ignored):
-- **Ignore missing cards above €…**: priced above that number (unpriced cards are kept).
-- **Ignore missing cards with synergy below …%**: EDHREC synergy under that value; negatives
-  allowed (`0` drops negative-synergy staples).
+**Filters** drop cards from every list before scoring (the detail view lists what was ignored):
+- **Ignore missing cards above €…**: missing cards priced above that number (owned and
+  unpriced cards are kept).
+- **Ignore cards with synergy below …%**: every card, owned or not, with EDHREC synergy under
+  that value; negatives allowed (`0` drops negative-synergy staples).
 
 "Card list" chooses EDHREC's main page, its budget page, or both. EDHREC caps each
 category at about 50 cards, so each list is about 300 cards, not every card

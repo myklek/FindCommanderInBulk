@@ -34,7 +34,7 @@ export interface Score {
   /** Nonland slots the list cannot fill even with every card bought. */
   shortfall: number
   cmdOwned: boolean
-  /** Missing cards left out of the list by the filters, and their total cost. */
+  /** Cards left out of the list by the filters, and what the missing ones among them cost. */
   excluded: number
   excludedCost: number
 }
@@ -83,24 +83,24 @@ export function parseNumberBox(text: string, allowNegative = false): number | nu
   return Number.isFinite(n) && (allowNegative || n >= 0) ? n : 'invalid'
 }
 
-/** Which missing cards to leave out of the lists. Owned cards always count. */
+/** Which cards to leave out of the lists. */
 export interface Filters {
-  /** € — drop missing cards priced above this (unpriced cards are kept). */
+  /** € — drop missing cards priced above this (owned and unpriced cards are kept). */
   maxPrice: number | null
-  /** Percent, as EDHREC shows it — drop missing cards with lower synergy. */
+  /** Percent, as EDHREC shows it — drop every card with lower synergy, owned or not. */
   minSynergy: number | null
 }
 export const NO_FILTERS: Filters = { maxPrice: null, minSynergy: null }
 
-/** Split off missing cards that fail a filter. */
-export function excludeMissing(list: ListCard[], cards: CardsData, f: Filters) {
+/** Split off the cards that fail a filter. */
+export function applyFilters(list: ListCard[], cards: CardsData, f: Filters) {
   if (f.maxPrice == null && f.minSynergy == null) return { kept: list, excluded: [] as ListCard[] }
   const kept: ListCard[] = []
   const excluded: ListCard[] = []
   for (const l of list) {
     const p = l.owned ? null : price(cards, l.card)
     const tooPricey = f.maxPrice != null && p != null && p > f.maxPrice
-    const lowSynergy = !l.owned && f.minSynergy != null && l.synergy * 100 < f.minSynergy
+    const lowSynergy = f.minSynergy != null && l.synergy * 100 < f.minSynergy
     if (tooPricey || lowSynergy) excluded.push(l)
     else kept.push(l)
   }
@@ -129,7 +129,7 @@ export function scoreCommander(
   types: CardTypes,
   filters: Filters = NO_FILTERS,
 ): Score {
-  const { kept: list, excluded } = excludeMissing(listCards(c, owned, scope), cards, filters)
+  const { kept: list, excluded } = applyFilters(listCards(c, owned, scope), cards, filters)
   let wOwned = 0
   let wTotal = 0
   let nOwned = 0
@@ -172,7 +172,7 @@ export function scoreCommander(
     shortfall: plan.shortfall,
     cmdOwned,
     excluded: excluded.length,
-    excludedCost: excluded.reduce((sum, l) => sum + (price(cards, l.card) ?? 0), 0),
+    excludedCost: excluded.reduce((sum, l) => sum + (l.owned ? 0 : (price(cards, l.card) ?? 0)), 0),
   }
 }
 
