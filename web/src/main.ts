@@ -27,6 +27,7 @@ const state = {
   query: '',
   colors: new Set<string>(),
   ownedOnly: false,
+  minOwned: null as number | null,
   shown: PAGE,
   rows: [] as Row[],
   filters: { maxPrice: null, minSynergy: null } as Filters,
@@ -76,6 +77,10 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     <label title="Cards with lower EDHREC synergy are left out of every list, including cards you own (e.g. 0 drops negative-synergy staples).">
       Ignore cards with synergy below
       <input type="text" id="min-syn" inputmode="decimal" placeholder="e.g. 10" size="5" autocomplete="off" /> %
+    </label>
+    <label title="Hide commanders with fewer owned cards in their list (counted after the filters above).">
+      Min owned cards
+      <input type="text" id="min-owned" inputmode="numeric" placeholder="e.g. 30" size="4" autocomplete="off" />
     </label>
     <label class="check"><input type="checkbox" id="owned-only" /> Commander owned</label>
   </section>
@@ -144,6 +149,7 @@ function visibleRows(): Row[] {
   const rows = state.rows.filter((r) => {
     if (q && !r.c.name.toLowerCase().includes(q)) return false
     if (state.ownedOnly && !r.s.cmdOwned) return false
+    if (state.minOwned != null && r.s.owned < state.minOwned) return false
     if (state.colors.size && ![...r.c.ci].every((c) => state.colors.has(c))) return false
     return true
   })
@@ -410,7 +416,13 @@ function wirePreview() {
 // ---- wiring ---------------------------------------------------------------------
 
 /** Number box → filter value; remembered per browser, rescoring as you type. */
-function bindFilterBox(sel: string, storeKey: string, allowNegative: boolean, set: (v: number | null) => void) {
+function bindFilterBox(
+  sel: string,
+  storeKey: string,
+  allowNegative: boolean,
+  set: (v: number | null) => void,
+  defaultValue = '',
+) {
   const input = $<HTMLInputElement>(sel)
   let timer = 0
   const apply = () => {
@@ -421,7 +433,8 @@ function bindFilterBox(sel: string, storeKey: string, allowNegative: boolean, se
     try { localStorage.setItem(storeKey, input.value) } catch { /* storage unavailable */ }
     if (state.data) rescore()
   }
-  try { input.value = localStorage.getItem(storeKey) ?? '' } catch { /* storage unavailable */ }
+  input.value = defaultValue
+  try { input.value = localStorage.getItem(storeKey) ?? defaultValue } catch { /* storage unavailable */ }
   apply()
   input.oninput = () => {
     clearTimeout(timer)
@@ -457,6 +470,7 @@ function wire() {
   }
   bindFilterBox('#price', 'fcib.maxPrice', false, (v) => (state.filters = { ...state.filters, maxPrice: v }))
   bindFilterBox('#min-syn', 'fcib.minSynergy', true, (v) => (state.filters = { ...state.filters, minSynergy: v }))
+  bindFilterBox('#min-owned', 'fcib.minOwned', false, (v) => (state.minOwned = v), '30')
   $<HTMLInputElement>('#owned-only').onchange = (e) => {
     state.ownedOnly = (e.target as HTMLInputElement).checked
     render()

@@ -80,6 +80,8 @@ and shown with `~`. Cards with no price at all count as €0 and are flagged.
   unpriced cards are kept).
 - **Ignore cards with synergy below …%**: every card, owned or not, with EDHREC synergy under
   that value; negatives allowed (`0` drops negative-synergy staples).
+- **Min owned cards** (default 30): hides commanders with fewer owned cards in their
+  (filtered) list.
 
 "Card list" chooses EDHREC's main page, its budget page, or both. EDHREC caps each
 category at about 50 cards, so each list is about 300 cards, not every card
