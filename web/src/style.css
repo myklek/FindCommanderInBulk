@@ -149,6 +149,15 @@ details { margin-top: 12px; }
 summary { cursor: pointer; font-weight: 600; }
 details table { margin-top: 8px; }
 
+#preview {
+  position: fixed; left: 0; top: 0; z-index: 1000; pointer-events: none; display: flex; gap: 8px;
+}
+#preview img {
+  width: 244px; height: 340px; border-radius: 12px; background: var(--border);
+  box-shadow: 0 8px 28px rgb(0 0 0 / .35);
+}
+.hoverable { text-decoration: underline dotted; text-underline-offset: 3px; cursor: default; }
+
 footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
 
 @media (max-width: 640px) {

@@ -1,6 +1,6 @@
 import './style.css'
 import { matchRows, mergeCollections, parseCsv, type Collection } from './collection'
-import { fetchMeta, loadData, type Commander, type Data } from './data'
+import { fetchMeta, imageUrl, loadData, type Commander, type Data } from './data'
 import { norm } from './names'
 import { deckPlan, listCards, roleCoverage, scoreCommander, type ListCard, type Scope, type Score } from './score'
 
@@ -154,7 +154,7 @@ function render() {
       const warn = s.shortfall > 0 ? ` <span class="muted" title="List too short to fill ${s.shortfall} slots">+${s.shortfall}</span>` : ''
       return `<tr data-slug="${esc(r.c.slug)}">
         <td class="muted">${i + 1}</td>
-        <td><button type="button" class="link">${esc(r.c.name)}</button>${s.cmdOwned ? ' <span class="badge">owned</span>' : ''}</td>
+        <td><button type="button" class="link" data-cards="${r.c.cmd.join(',')}">${esc(r.c.name)}</button>${s.cmdOwned ? ' <span class="badge">owned</span>' : ''}</td>
         <td class="nowrap">${pips(r.c.ci)}</td>
         <td class="num">${r.c.decks.toLocaleString()}</td>
         <td class="num strong">${pct(s.synPct)}</td>
@@ -268,7 +268,7 @@ function cardRow(data: Data, l: ListCard, extra = ''): string {
   const roles = cards.roles.filter((_, b) => cards.roles_mask[l.card] & (1 << b))
   const src = l.src === 2 ? ' <span class="tag">budget</span>' : ''
   return `<tr>
-    <td><a href="https://scryfall.com/search?q=${encodeURIComponent(`!"${name}"`)}" target="_blank" rel="noopener">${esc(name)}</a>${src}</td>
+    <td><a href="https://scryfall.com/search?q=${encodeURIComponent(`!"${name}"`)}" target="_blank" rel="noopener" data-cards="${l.card}">${esc(name)}</a>${src}</td>
     <td class="muted">${esc(cards.types[cards.type[l.card]])}</td>
     <td class="muted small">${roles.join(', ')}</td>
     <td class="num">${Math.round(l.inclusion * 100)}%</td>
@@ -291,7 +291,7 @@ function openDetail(slug: string) {
   const roles = roleCoverage(list, data.cards)
   const missing = list.filter((l) => !l.owned)
   const have = list.filter((l) => l.owned)
-  const cmdParts = c.cmd.map((i) => `${esc(data.cards.name[i])} ${owned.has(i) ? '<span class="badge">owned</span>' : priceCell(data, i)}`)
+  const cmdParts = c.cmd.map((i) => `<span class="hoverable" data-cards="${i}">${esc(data.cards.name[i])}</span> ${owned.has(i) ? '<span class="badge">owned</span>' : priceCell(data, i)}`)
 
   const dlg = $<HTMLDialogElement>('#detail')
   dlg.innerHTML = `
@@ -326,7 +326,9 @@ function openDetail(slug: string) {
     <p>${plan.slots} nonland slots: <strong>${plan.have.length}</strong> from your bulk,
       <strong>${plan.buy.length}</strong> to buy${plan.shortfall ? `, ${plan.shortfall} not covered by the list` : ''}.
       Lands: basics plus any owned lands.</p>
-    <table class="cards"><thead>${CARD_HEAD}</thead><tbody>${plan.buy.map((l) => cardRow(data, l)).join('')}</tbody></table>
+    ${plan.buy.length
+      ? `<table class="cards"><thead>${CARD_HEAD}</thead><tbody>${plan.buy.map((l) => cardRow(data, l)).join('')}</tbody></table>`
+      : '<p class="ok">Nothing to buy: your bulk covers every nonland slot.</p>'}
     <details>
       <summary>All missing cards (${missing.length}), by weight</summary>
       <table class="cards"><thead>${CARD_HEAD}</thead><tbody>${missing.map((l) => cardRow(data, l)).join('')}</tbody></table>
@@ -340,9 +342,57 @@ function openDetail(slug: string) {
   dlg.scrollTop = 0
 }
 
+// ---- card image preview on hover ---------------------------------------------------
+
+const PREVIEW_W = 244
+const PREVIEW_H = 340
+
+function wirePreview() {
+  if (!matchMedia('(hover: hover)').matches) return // touch devices: tap opens Scryfall instead
+  const preview = document.createElement('div')
+  preview.id = 'preview'
+  preview.hidden = true
+  document.body.append(preview)
+  let current: HTMLElement | null = null
+
+  const place = (e: MouseEvent) => {
+    const w = preview.offsetWidth || PREVIEW_W
+    let x = e.clientX + 18
+    if (x + w > innerWidth - 8) x = Math.max(8, e.clientX - w - 18)
+    const y = Math.min(Math.max(8, e.clientY - PREVIEW_H / 2), innerHeight - PREVIEW_H - 8)
+    preview.style.transform = `translate(${x}px, ${y}px)`
+  }
+
+  document.addEventListener('mouseover', (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>('[data-cards]')
+    if (el === current) return
+    current = el
+    const ids = (el?.dataset.cards ?? '')
+      .split(',')
+      .filter(Boolean)
+      .map((i) => state.data?.cards.img[Number(i)])
+      .filter((id): id is string => !!id)
+    if (!el || !ids.length) {
+      preview.hidden = true
+      return
+    }
+    // A modal dialog sits in the top layer, so the preview must live inside it to show on top.
+    const host = el.closest('dialog') ?? document.body
+    if (preview.parentElement !== host) host.append(preview)
+    preview.innerHTML = ids.map((id) => `<img src="${imageUrl(id)}" alt="" width="${PREVIEW_W}" height="${PREVIEW_H}" />`).join('')
+    preview.hidden = false
+    place(e)
+  })
+  document.addEventListener('mousemove', (e) => {
+    if (!preview.hidden) place(e)
+  })
+  document.addEventListener('scroll', () => (preview.hidden = true), true)
+}
+
 // ---- wiring ---------------------------------------------------------------------
 
 function wire() {
+  wirePreview()
   $<HTMLInputElement>('#file').onchange = (e) => {
     handleFiles([...((e.target as HTMLInputElement).files ?? [])])
   }

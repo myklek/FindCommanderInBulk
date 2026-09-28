@@ -53,6 +53,8 @@ class Card:
     printings: list[str] = field(default_factory=list)
     alt_names: set[str] = field(default_factory=set)
     faces: list[str] = field(default_factory=list)
+    image_id: str | None = None
+    image_rank: tuple = ()
 
 
 def primary_type(type_line: str) -> str:
@@ -101,6 +103,22 @@ def fetch_bulk(client: PoliteClient, cache_dir: Path, kind: str) -> Path:
     return dest
 
 
+# Printings whose art makes a good, recognisable preview.
+_REGULAR_SET_TYPES = {"core", "expansion", "commander", "masters", "draft_innovation", "starter", "duel_deck"}
+
+
+def _image_rank(c: dict) -> tuple:
+    """Higher is better: a real scan, a regular set, not a promo, English, black border, newest."""
+    return (
+        c.get("image_status") in ("highres_scan", "lowres"),
+        c.get("set_type") in _REGULAR_SET_TYPES,
+        not c.get("promo"),
+        c.get("lang") == "en",
+        c.get("border_color") == "black",
+        c.get("released_at", ""),
+    )
+
+
 def _iter_jsonl(path: Path):
     with gzip.open(path, "rt", encoding="utf-8") as f:
         for line in f:
@@ -134,6 +152,9 @@ def load_cards(default_cards: Path) -> tuple[dict[str, Card], set[str]]:
                 faces=[f["name"] for f in c.get("card_faces", []) if f.get("name")],
             )
         card.printings.append(c["id"])
+        rank = _image_rank(c)
+        if rank > card.image_rank:
+            card.image_id, card.image_rank = c["id"], rank
         if c.get("flavor_name"):
             card.alt_names.add(c["flavor_name"])
         if c.get("set_type") not in SKIP_PRICE_SET_TYPES and not c.get("oversized"):
@@ -200,10 +221,10 @@ def save_cards(conn: sqlite3.Connection, cards: dict[str, Card], ignored: set[st
         conn.execute("DELETE FROM printings")
         conn.execute("DELETE FROM cards")
         conn.executemany(
-            "INSERT INTO cards(oracle_id, name, type, basic, ci, eur, usd, roles, faces, alt_names) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO cards(oracle_id, name, type, basic, ci, eur, usd, roles, faces, alt_names, image_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
             [
                 (c.oracle_id, c.name, c.type, int(c.basic), c.ci, c.eur, c.usd, c.roles,
-                 json.dumps(c.faces, ensure_ascii=False), json.dumps(sorted(c.alt_names), ensure_ascii=False))
+                 json.dumps(c.faces, ensure_ascii=False), json.dumps(sorted(c.alt_names), ensure_ascii=False), c.image_id)
                 for c in cards.values()
             ],
         )
@@ -219,7 +240,7 @@ def load_cards_db(conn: sqlite3.Connection) -> tuple[dict[str, Card], set[str]]:
         r["oracle_id"]: Card(
             oracle_id=r["oracle_id"], name=r["name"], type=r["type"], basic=bool(r["basic"]), ci=r["ci"],
             eur=r["eur"], usd=r["usd"], roles=r["roles"],
-            faces=json.loads(r["faces"]), alt_names=set(json.loads(r["alt_names"])),
+            faces=json.loads(r["faces"]), alt_names=set(json.loads(r["alt_names"])), image_id=r["image_id"],
         )
         for r in conn.execute("SELECT * FROM cards")
     }
@@ -236,7 +257,8 @@ def refresh_cards(conn: sqlite3.Connection, client: PoliteClient, cache_dir: Pat
     """Reload the card tables when Scryfall has published new bulk files. Returns True if reloaded."""
     default_cards = fetch_bulk(client, cache_dir, "default_cards")
     oracle_tags = fetch_bulk(client, cache_dir, "oracle_tags")
-    source = f"{default_cards.name} {oracle_tags.name}"
+    # Bump the version when the parsed card format changes, to force a reload.
+    source = f"v2 {default_cards.name} {oracle_tags.name}"
     if get_meta(conn, "scryfall_source") == source:
         return False
     print("parsing Scryfall bulk data…")

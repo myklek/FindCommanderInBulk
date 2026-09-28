@@ -146,6 +146,7 @@ def export(conn: sqlite3.Connection, out_dir: Path, report_path: Path, limit: in
             }
         )
 
+    shown = {i for cmd in out_commanders for i in cmd["c"] + cmd["cmd"]}
     eur, est = [], []
     for c in ordered:
         if c.eur is not None:
@@ -167,6 +168,8 @@ def export(conn: sqlite3.Connection, out_dir: Path, report_path: Path, limit: in
         "eur": eur,
         "est": est,
         "roles_mask": [c.roles for c in ordered],
+        # Printing id for image previews; only for cards the app can show (list cards and commanders).
+        "img": [c.image_id if i in shown else None for i, c in enumerate(ordered)],
         # Universes Beyond / Godzilla-style alternate names, normalized on the client.
         "alt": {alt: idx_of[c.oracle_id] for c in ordered for alt in sorted(c.alt_names)},
     }

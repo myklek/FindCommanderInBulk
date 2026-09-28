@@ -12,6 +12,8 @@ export interface CardsData {
   /** 1 when `eur` was estimated from the USD price. */
   est: number[]
   roles_mask: number[]
+  /** Scryfall printing id for the preview image; null for cards the app never shows. */
+  img: (string | null)[]
   alt: Record<string, number>
 }
 
@@ -72,6 +74,11 @@ export function buildNameIndex(cards: CardsData): Map<string, number> {
     if (!idx.has(k)) idx.set(k, i)
   }
   return idx
+}
+
+/** Card image on Scryfall's CDN (no API call, no rate limit). */
+export function imageUrl(printingId: string): string {
+  return `https://cards.scryfall.io/normal/front/${printingId[0]}/${printingId[1]}/${printingId}.jpg`
 }
 
 export function printingKey(scryfallId: string): string {

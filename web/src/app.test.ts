@@ -26,6 +26,7 @@ const cards: CardsData = {
   eur: [500, 100, 50, 20, 30, 10000, null, 40],
   est: [0, 0, 0, 0, 0, 0, 0, 0],
   roles_mask: [0, 1, 2, 3, 0, 0, 0, 0],
+  img: [null, null, null, null, null, null, null, null],
   alt: { 'Battra, Dark Destroyer': 7 },
 }
 
