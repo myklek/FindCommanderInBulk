@@ -59,10 +59,10 @@ def cmd_crawl(args, conn: sqlite3.Connection) -> int:
             status = "ok" if page else "missing"
             print(f"[{n}/{len(todo)}] {slug}{' (budget)' if budget else ''}: {status}", flush=True)
         if args.cards:
-            print("top-cards ranking (~313 pages when complete)…", flush=True)
+            print("top-cards rankings (cards ~313 pages, lands) …", flush=True)
             before = client.requests_made
             n = sum(1 for _ in edhrec.iter_top_cards(client, args.card_min_decks))
-            print(f"top-cards ranking: {n} cards, {client.requests_made - before} requests", flush=True)
+            print(f"top-cards rankings: {n} cards, {client.requests_made - before} requests", flush=True)
     except BudgetExhausted as e:
         print(f"stopped: {e}. Re-run to continue; fetched pages are kept.")
     except Blocked as e:

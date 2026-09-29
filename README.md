@@ -90,14 +90,15 @@ ever played.
 ## My cards: keep or sell
 
 The **My cards** tab rates every card in your uploaded CSVs by how much it is played in
-Commander, using EDHREC's global card ranking (`top/year.json`, ~31k cards, crawled with the
-commanders):
+Commander, using EDHREC's global card rankings (`top/year.json` ~31k nonland cards plus `top/lands.json`
+~1.1k lands, crawled with the commanders):
 
 - **Play rate** = decks playing the card / decks whose colors allow it (past 2 years).
 - **Score** 0–100 on a log scale: 0.05% → 0, 0.5% → 33, 5% → 67, 50%+ → 100.
 - **Tier**: Staple ≥ 5%, Playable 1–5%, Niche 0.1–1%, Fringe < 0.1%, Unplayed (not ranked).
-- **Suggestion**: Staple/Playable → *Keep*; otherwise worth ≥ the "Sell if worth at least €"
-  box → *Sell*; cheaper Niche → *Niche keep*; the rest → *Bulk*.
+- **Suggestion**: Staple/Playable → *Keep*; a card some commander plays in ≥ N% of its decks
+  ("Key card if…" box, default 50%) → *Key card*, never sold; otherwise worth ≥ the "Sell if
+  worth at least €" box → *Sell*; cheaper Niche → *Niche keep*; the rest → *Bulk*.
 - **Commanders**: how many crawled commander lists include the card, and the best one; click a
   card for every commander that plays it.
 

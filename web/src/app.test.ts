@@ -191,6 +191,9 @@ describe('card ratings', () => {
     expect(verdictOf('Unplayed', 0.1, 1)).toBe('Bulk')
     expect(verdictOf('Fringe', null, 1)).toBe('Bulk')
     expect(verdictOf('Basic land', 5, 1)).toBe('Bulk')
+    expect(verdictOf('Fringe', 30, 1, true)).toBe('Key card')
+    expect(verdictOf('Staple', 30, 1, true)).toBe('Keep')
+    expect(verdictOf('Basic land', 1, 1, true)).toBe('Bulk')
   })
 
   it('rates a collection with commander usage', () => {
@@ -204,5 +207,17 @@ describe('card ratings', () => {
     expect(by.get(2)).toMatchObject({ tier: 'Niche', verdict: 'Niche keep', score: 33 })
     expect(by.get(5)).toMatchObject({ tier: 'Fringe', verdict: 'Sell', price: 100 })
     expect(by.get(7)).toMatchObject({ tier: 'Unplayed', verdict: 'Bulk', decks: null, best: null })
+  })
+
+  it('never suggests selling a card a commander depends on', () => {
+    // Niche (idx 2) is in 40% of the commander's decks; Pricey is budget-only
+    const d = { ...data(), commanders: { meta: {} as never, sections: [], commanders: [cmd] } }
+    const qty = new Map([[2, 1]])
+    const cheapSell = 0.1 // Niche costs €0.50, so without the key rule it would be "Sell"
+    expect(rateCards(d, qty, cheapSell, null)[0].verdict).toBe('Sell')
+    expect(rateCards(d, qty, cheapSell, 50)[0].verdict).toBe('Sell') // 40% < 50%
+    const r = rateCards(d, qty, cheapSell, 40)[0]
+    expect(r.verdict).toBe('Key card')
+    expect(r.key?.commander.slug).toBe('a')
   })
 })

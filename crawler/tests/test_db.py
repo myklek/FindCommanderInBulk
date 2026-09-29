@@ -128,16 +128,23 @@ class CardStatsTest(unittest.TestCase):
         client = PoliteClient(store, max_requests=0)
         self.assertEqual(build.ingest_card_stats(conn, client, 0), (1, False))  # second page not cached yet
         store.put("edhrec/top/year-past2years-1", "u", 200, second)
-        self.assertEqual(build.ingest_card_stats(conn, client, 0), (2, True))
+        self.assertEqual(build.ingest_card_stats(conn, client, 0), (2, False))  # land ranking not cached yet
+        lands = {"container": {"json_dict": {"cardlists": [{"cardviews": [
+            {"id": "p-l", "name": "Lotus Field", "num_decks": 300, "potential_decks": 1000},
+        ]}]}}}
+        save_cards(conn, {"o-a": _card("o-a", "Alpha", printings=["p-a"]), "o-b": _card("o-b", "Beta", printings=["p-b"]),
+                          "o-l": _card("o-l", "Lotus Field", "Land", printings=["p-l"])}, set())
+        store.put("edhrec/top/lands", "u", 200, lands)
+        self.assertEqual(build.ingest_card_stats(conn, client, 0), (3, True))
         with tempfile.TemporaryDirectory() as d:
             meta = build.export(conn, Path(d) / "data", Path(d) / "report.json")
             played = json.loads((Path(d) / "data/cards.json").read_text())["played"]
             report = json.loads((Path(d) / "report.json").read_text())
-        names = ["Alpha", "Beta"]  # cards.json is sorted by name
-        self.assertEqual([names[i] for i in played["card"]], ["Alpha", "Beta"])
-        self.assertEqual(played["decks"], [900, 10])
-        self.assertEqual(played["potential"], [1000, 400])
-        self.assertEqual(meta["ranked_cards"], 2)
+        names = ["Alpha", "Beta", "Lotus Field"]  # cards.json is sorted by name
+        self.assertEqual(sorted(names[i] for i in played["card"]), names)
+        by_name = {names[c]: (d, p) for c, d, p in zip(played["card"], played["decks"], played["potential"])}
+        self.assertEqual(by_name, {"Alpha": (900, 1000), "Beta": (10, 400), "Lotus Field": (300, 1000)})
+        self.assertEqual(meta["ranked_cards"], 3)
         self.assertIn("(top cards) Nope", report["unresolved"])
 
 

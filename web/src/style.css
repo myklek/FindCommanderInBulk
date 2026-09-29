@@ -96,6 +96,7 @@ h3 { font-size: 15px; margin: 24px 0 8px; }
 .total[aria-pressed="true"] { outline: 2px solid var(--accent); outline-offset: 1px; }
 .verdict { font-size: 12px; font-weight: 600; padding: 2px 8px; border-radius: 10px; white-space: nowrap; }
 .verdict-Keep { --v: var(--ok); }
+.verdict-Key-card { --v: var(--ok); }
 .verdict-Niche-keep { --v: var(--accent); }
 .verdict-Sell { --v: var(--warn); }
 .verdict-Bulk { --v: var(--muted); }

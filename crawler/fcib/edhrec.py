@@ -8,7 +8,8 @@ from .http import PoliteClient
 
 BASE = "https://json.edhrec.com/pages/"
 INDEX_FIRST = "commanders/year.json"
-TOP_CARDS_FIRST = "top/year.json"
+# EDHREC's overall top-cards ranking leaves lands out; they have their own ranking.
+TOP_CARD_RANKINGS = ("top/year.json", "top/lands.json")
 
 
 @dataclass
@@ -87,15 +88,17 @@ def iter_index(client: PoliteClient, min_decks: int):
 
 
 def iter_top_cards(client: PoliteClient, min_decks: int):
-    """Yield cards ranked by how many decks play them (past 2 years), down to ``min_decks``."""
-    for rank, v in enumerate(_iter_ranked(client, TOP_CARDS_FIRST, min_decks), 1):
-        yield TopCard(
-            printing_id=v.get("id"),
-            name=v["name"],
-            decks=v["num_decks"],
-            potential=v.get("potential_decks") or 0,
-            rank=rank,
-        )
+    """Yield cards ranked by how many decks play them, down to ``min_decks``: the overall
+    (nonland, past 2 years) ranking, then the land ranking. ``rank`` is within its ranking."""
+    for first in TOP_CARD_RANKINGS:
+        for rank, v in enumerate(_iter_ranked(client, first, min_decks), 1):
+            yield TopCard(
+                printing_id=v.get("id"),
+                name=v["name"],
+                decks=v["num_decks"],
+                potential=v.get("potential_decks") or 0,
+                rank=rank,
+            )
 
 
 def fetch_commander(client: PoliteClient, slug: str, budget: bool = False) -> CommanderPage | None:

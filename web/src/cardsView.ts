@@ -8,7 +8,6 @@ const SORT_ASC: Record<SortKey, boolean> = {
   name: true, qty: false, price: false, value: false, rate: false, decks: false, lists: false, score: false,
 }
 const PAGE = 100
-const SELL_KEY = 'fcib.sellMin'
 
 export interface CardsViewContext {
   data: () => Data | null
@@ -50,6 +49,7 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
     tier: '' as Tier | '',
     verdict: '' as Verdict | '',
     sellMin: 1,
+    keyMin: 50 as number | null,
     shown: PAGE,
     ratings: null as CardRating[] | null,
   }
@@ -66,6 +66,10 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
       <label title="Cards that are rarely played but worth at least this much are suggested for selling; cheaper ones are bulk.">
         Sell if worth at least €
         <input type="text" id="sell-min" inputmode="decimal" size="5" autocomplete="off" />
+      </label>
+      <label title="Never suggest selling a card that some commander plays in at least this share of its decks. Empty = off.">
+        Key card if a commander plays it in ≥
+        <input type="text" id="key-min" inputmode="decimal" size="4" autocomplete="off" /> %
       </label>
     </section>
     <div id="card-totals" class="totals"></div>
@@ -96,7 +100,7 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
     const data = ctx.data()
     const col = ctx.collection()
     if (!data || !col) return []
-    state.ratings ??= rateCards(data, col.qty, state.sellMin)
+    state.ratings ??= rateCards(data, col.qty, state.sellMin, state.keyMin)
     return state.ratings
   }
 
@@ -174,7 +178,7 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
         <td class="num">${r.lists || '<span class="muted">0</span>'}</td>
         <td>${best}</td>
         <td class="num"><span class="score"><span style="width:${r.score}%"></span></span> ${r.score}</td>
-        <td><span class="verdict verdict-${r.verdict.replace(' ', '-')}" title="${esc(`${r.tier}: ${TIER_HELP[r.tier]}`)}">${r.verdict}</span></td>
+        <td><span class="verdict verdict-${r.verdict.replace(' ', '-')}" title="${esc(verdictHelp(r))}">${r.verdict}</span></td>
       </tr>`
     }).join('')
     const more = q('#card-more')
@@ -183,6 +187,12 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
     root.querySelectorAll<HTMLElement>('th[data-sort]').forEach((th) => {
       th.dataset.active = th.dataset.sort === state.sort ? (state.asc ? 'asc' : 'desc') : ''
     })
+  }
+
+  function verdictHelp(r: CardRating): string {
+    const tier = `${r.tier}: ${TIER_HELP[r.tier]}`
+    if (r.verdict !== 'Key card' || !r.key) return tier
+    return `Key card: played in ${Math.round(r.key.inclusion * 100)}% of ${r.key.commander.name} decks. ${tier}`
   }
 
   function fmtRate(rate: number): string {
@@ -212,8 +222,8 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
         <div class="tile"><span>Play rate</span><strong>${r.rate == null ? '—' : fmtRate(r.rate)}</strong></div>
         <div class="tile"><span>Price</span><strong>${ctx.priceCell(data, card)}</strong></div>
       </div>
-      <p class="muted small">${esc(`${r.tier}: ${TIER_HELP[r.tier]}.`)}
-        ${r.decks != null ? `${r.decks.toLocaleString()} decks on EDHREC (past 2 years), rank #${r.rank?.toLocaleString()}.` : ''}</p>
+      <p class="muted small">${esc(verdictHelp(r))}.
+        ${r.decks != null ? `${r.decks.toLocaleString()} decks on EDHREC, rank #${r.rank?.toLocaleString()}${data.cards.type[card] === data.landType ? ' among lands' : ''}.` : ''}</p>
       <h3>Commanders that play it (${uses.length})</h3>
       ${uses.length ? `<table class="cards"><thead><tr><th>Commander</th><th>Colors</th><th class="num">Commander decks</th>
           <th class="num">Played in</th><th class="num">Synergy</th></tr></thead><tbody>
@@ -259,23 +269,28 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
     state.shown = PAGE
     render()
   }
-  const sellInput = q<HTMLInputElement>('#sell-min')
-  try { sellInput.value = localStorage.getItem(SELL_KEY) ?? '1' } catch { sellInput.value = '1' }
-  let timer = 0
-  const applySell = () => {
-    const v = parseNumberBox(sellInput.value)
-    sellInput.classList.toggle('invalid', v === 'invalid')
-    if (v === 'invalid') return
-    state.sellMin = v ?? Infinity // empty box: never suggest selling
-    try { localStorage.setItem(SELL_KEY, sellInput.value) } catch { /* storage unavailable */ }
-    state.ratings = null
-    render()
+  /** A setting box that changes the suggestions; remembered per browser. */
+  const bindBox = (sel: string, storeKey: string, fallback: string, set: (v: number | null) => void) => {
+    const input = q<HTMLInputElement>(sel)
+    try { input.value = localStorage.getItem(storeKey) ?? fallback } catch { input.value = fallback }
+    let timer = 0
+    const apply = () => {
+      const v = parseNumberBox(input.value)
+      input.classList.toggle('invalid', v === 'invalid')
+      if (v === 'invalid') return
+      set(v)
+      try { localStorage.setItem(storeKey, input.value) } catch { /* storage unavailable */ }
+      state.ratings = null
+      render()
+    }
+    apply()
+    input.oninput = () => {
+      clearTimeout(timer)
+      timer = window.setTimeout(apply, 250)
+    }
   }
-  applySell()
-  sellInput.oninput = () => {
-    clearTimeout(timer)
-    timer = window.setTimeout(applySell, 250)
-  }
+  bindBox('#sell-min', 'fcib.sellMin', '1', (v) => (state.sellMin = v ?? Infinity)) // empty: never suggest selling
+  bindBox('#key-min', 'fcib.keyMin', '50', (v) => (state.keyMin = v))
   root.querySelectorAll<HTMLElement>('th[data-sort]').forEach((th) => {
     th.onclick = () => {
       const key = th.dataset.sort as SortKey

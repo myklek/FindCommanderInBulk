@@ -2,10 +2,10 @@ import type { Commander, Data } from './data'
 
 /** How widely a card is played, from EDHREC's global play rate (decks playing it / decks that could). */
 export type Tier = 'Staple' | 'Playable' | 'Niche' | 'Fringe' | 'Unplayed' | 'Basic land'
-export type Verdict = 'Keep' | 'Niche keep' | 'Sell' | 'Bulk'
+export type Verdict = 'Keep' | 'Key card' | 'Niche keep' | 'Sell' | 'Bulk'
 
 export const TIERS: Tier[] = ['Staple', 'Playable', 'Niche', 'Fringe', 'Unplayed', 'Basic land']
-export const VERDICTS: Verdict[] = ['Keep', 'Niche keep', 'Sell', 'Bulk']
+export const VERDICTS: Verdict[] = ['Keep', 'Key card', 'Niche keep', 'Sell', 'Bulk']
 
 /** Play-rate thresholds (fractions) for the tiers above. */
 const STAPLE = 0.05
@@ -29,9 +29,13 @@ export function tierOf(rate: number | null, basic: boolean): Tier {
   return 'Fringe'
 }
 
-/** Keep what gets played; sell what doesn't but is worth at least `sellMin` €; the rest is bulk. */
-export function verdictOf(tier: Tier, price: number | null, sellMin: number): Verdict {
+/**
+ * Keep what gets played, and what some commander depends on (`keyCard`) even if it is rare
+ * overall; sell the rest if worth at least `sellMin` €; everything else is bulk.
+ */
+export function verdictOf(tier: Tier, price: number | null, sellMin: number, keyCard = false): Verdict {
   if (tier === 'Staple' || tier === 'Playable') return 'Keep'
+  if (keyCard && tier !== 'Basic land') return 'Key card'
   if (price != null && price >= sellMin && tier !== 'Basic land') return 'Sell'
   if (tier === 'Niche') return 'Niche keep'
   return 'Bulk'
@@ -58,6 +62,8 @@ export interface CardRating {
   /** Commander lists (main pages) that include the card. */
   lists: number
   best: CommanderUse | null
+  /** The commander that plays it in the largest share of its decks. */
+  key: CommanderUse | null
 }
 
 /** For each wanted card: every commander whose main EDHREC list includes it. */
@@ -78,7 +84,11 @@ export function commanderUses(data: Data, wanted: Set<number>): Map<number, Comm
   return out
 }
 
-export function rateCards(data: Data, qty: Map<number, number>, sellMin: number): CardRating[] {
+/**
+ * `keyMin`: a card counts as a key card when some commander plays it in at least this
+ * percentage of its decks (null = never).
+ */
+export function rateCards(data: Data, qty: Map<number, number>, sellMin: number, keyMin: number | null = null): CardRating[] {
   const { cards } = data
   const played = new Map<number, number>()
   cards.played.card.forEach((card, k) => played.set(card, k))
@@ -93,6 +103,8 @@ export function rateCards(data: Data, qty: Map<number, number>, sellMin: number)
     const price = cards.eur[card] == null ? null : cards.eur[card]! / 100
     const tier = tierOf(rate, cards.type[card] === data.basicType)
     const u = uses.get(card) ?? []
+    const key = u.reduce<CommanderUse | null>((m, x) => (!m || x.inclusion > m.inclusion ? x : m), null)
+    const isKey = keyMin != null && key != null && key.inclusion * 100 >= keyMin
     out.push({
       card,
       qty: n,
@@ -102,9 +114,10 @@ export function rateCards(data: Data, qty: Map<number, number>, sellMin: number)
       rank: k === undefined ? null : cards.played.rank[k],
       score: tier === 'Basic land' ? 0 : playScore(rate),
       tier,
-      verdict: verdictOf(tier, price, sellMin),
+      verdict: verdictOf(tier, price, sellMin, isKey),
       lists: u.length,
       best: u[0] ?? null,
+      key,
     })
   }
   return out
