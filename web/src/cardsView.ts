@@ -52,6 +52,7 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
     tier: '' as Tier | '',
     verdict: '' as Verdict | '',
     opts: { ...DEFAULT_OPTIONS } as RatingOptions,
+    showLands: true,
     shown: PAGE,
     ratings: null as CardRating[] | null,
   }
@@ -73,8 +74,8 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
         Key card if a commander plays it in ≥
         <input type="text" id="key-min" inputmode="decimal" size="4" autocomplete="off" /> %
       </label>
-      <label class="check" title="Nonbasic lands are never suggested for selling (they go to Niche keep or Bulk instead).">
-        <input type="checkbox" id="keep-lands" /> Never sell lands
+      <label class="check" title="Untick to leave all lands, basic or not, out of the table and the totals.">
+        <input type="checkbox" id="show-lands" /> Show lands
       </label>
     </section>
     <div id="card-totals" class="totals"></div>
@@ -106,7 +107,8 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
     const col = ctx.collection()
     if (!data || !col) return []
     state.ratings ??= rateCards(data, col.qty, state.opts)
-    return state.ratings
+    if (state.showLands) return state.ratings
+    return state.ratings.filter((r) => data.cards.type[r.card] !== data.landType && data.cards.type[r.card] !== data.basicType)
   }
 
   function sortValue(r: CardRating, key: SortKey, data: Data): number | string {
@@ -296,15 +298,22 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
   }
   bindBox('#sell-min', 'fcib.sellMin', '1', (v) => (state.opts.sellMin = v ?? Infinity)) // empty: never suggest selling
   bindBox('#key-min', 'fcib.keyMin', '50', (v) => (state.opts.keyMin = v))
-  const keepLands = q<HTMLInputElement>('#keep-lands')
-  try { keepLands.checked = localStorage.getItem('fcib.keepLands') !== '0' } catch { keepLands.checked = true }
-  state.opts.keepLands = keepLands.checked
-  keepLands.onchange = () => {
-    state.opts.keepLands = keepLands.checked
-    try { localStorage.setItem('fcib.keepLands', keepLands.checked ? '1' : '0') } catch { /* storage unavailable */ }
-    state.ratings = null
-    render()
+  /** A remembered checkbox. */
+  const bindCheck = (sel: string, storeKey: string, fallback: boolean, set: (v: boolean) => void) => {
+    const input = q<HTMLInputElement>(sel)
+    try {
+      const saved = localStorage.getItem(storeKey)
+      input.checked = saved == null ? fallback : saved === '1'
+    } catch { input.checked = fallback }
+    set(input.checked)
+    input.onchange = () => {
+      set(input.checked)
+      try { localStorage.setItem(storeKey, input.checked ? '1' : '0') } catch { /* storage unavailable */ }
+      state.shown = PAGE
+      render()
+    }
   }
+  bindCheck('#show-lands', 'fcib.showLands', true, (v) => (state.showLands = v))
   root.querySelectorAll<HTMLElement>('th[data-sort]').forEach((th) => {
     th.onclick = () => {
       const key = th.dataset.sort as SortKey

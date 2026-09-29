@@ -221,15 +221,4 @@ describe('card ratings', () => {
     expect(r.verdict).toBe('Key card')
     expect(r.key?.commander.slug).toBe('a')
   })
-
-  it('never suggests selling lands when keepLands is on', () => {
-    // Command Tower (idx 4, type Land, €0.30) is unranked here, so it would be Sell at a €0.10 threshold
-    const d = { ...data(), commanders: { meta: {} as never, sections: [], commanders: [cmd] } }
-    const qty = new Map([[4, 1]])
-    const opts = { sellMin: 0.1, keyMin: null, keepLands: true }
-    expect(rateCards(d, qty, opts)[0].verdict).toBe('Bulk')
-    expect(rateCards(d, qty, { ...opts, keepLands: false })[0].verdict).toBe('Sell')
-    expect(verdictOf('Fringe', 5, 1, false, false)).toBe('Bulk')
-    expect(verdictOf('Niche', 5, 1, false, false)).toBe('Niche keep')
-  })
 })

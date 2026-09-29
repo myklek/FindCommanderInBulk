@@ -34,27 +34,18 @@ export interface RatingOptions {
   sellMin: number
   /** Percent — a card is a key card when some commander plays it in at least this share of its decks (null = off). */
   keyMin: number | null
-  /** Never suggest selling a nonbasic land. */
-  keepLands: boolean
 }
 
-export const DEFAULT_OPTIONS: RatingOptions = { sellMin: 1, keyMin: 50, keepLands: true }
+export const DEFAULT_OPTIONS: RatingOptions = { sellMin: 1, keyMin: 50 }
 
 /**
  * Keep what gets played, and what some commander depends on (`keyCard`) even if it is rare
- * overall; sell the rest if `sellable` and worth at least `sellMin` €;
- * everything else is bulk.
+ * overall; sell the rest if worth at least `sellMin` €; everything else is bulk.
  */
-export function verdictOf(
-  tier: Tier,
-  price: number | null,
-  sellMin: number,
-  keyCard = false,
-  sellable = true,
-): Verdict {
+export function verdictOf(tier: Tier, price: number | null, sellMin: number, keyCard = false): Verdict {
   if (tier === 'Staple' || tier === 'Playable') return 'Keep'
   if (keyCard && tier !== 'Basic land') return 'Key card'
-  if (sellable && price != null && price >= sellMin && tier !== 'Basic land') return 'Sell'
+  if (price != null && price >= sellMin && tier !== 'Basic land') return 'Sell'
   if (tier === 'Niche') return 'Niche keep'
   return 'Bulk'
 }
@@ -103,7 +94,7 @@ export function commanderUses(data: Data, wanted: Set<number>): Map<number, Comm
 }
 
 export function rateCards(data: Data, qty: Map<number, number>, opts: RatingOptions = DEFAULT_OPTIONS): CardRating[] {
-  const { sellMin, keyMin, keepLands } = opts
+  const { sellMin, keyMin } = opts
   const { cards } = data
   const played = new Map<number, number>()
   cards.played.card.forEach((card, k) => played.set(card, k))
@@ -129,7 +120,7 @@ export function rateCards(data: Data, qty: Map<number, number>, opts: RatingOpti
       rank: k === undefined ? null : cards.played.rank[k],
       score: tier === 'Basic land' ? 0 : playScore(rate),
       tier,
-      verdict: verdictOf(tier, price, sellMin, isKey, !(keepLands && cards.type[card] === data.landType)),
+      verdict: verdictOf(tier, price, sellMin, isKey),
       lists: u.length,
       best: u[0] ?? null,
       key,
