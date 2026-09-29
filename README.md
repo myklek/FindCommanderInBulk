@@ -99,6 +99,7 @@ Commander, using EDHREC's global card rankings (`top/year.json` ~31k nonland car
 - **Suggestion**: Staple/Playable → *Keep*; a card some commander plays in ≥ N% of its decks
   ("Key card if…" box, default 50%) → *Key card*, never sold; otherwise worth ≥ the "Sell if
   worth at least €" box → *Sell*; cheaper Niche → *Niche keep*; the rest → *Bulk*.
+  **Never sell lands** (on by default) keeps every land, basic or not, out of *Sell*.
 - **Commanders**: how many crawled commander lists include the card, and the best one; click a
   card for every commander that plays it.
 

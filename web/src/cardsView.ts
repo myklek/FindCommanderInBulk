@@ -1,6 +1,9 @@
 import type { Collection } from './collection'
 import type { Data } from './data'
-import { commanderUses, rateCards, TIERS, VERDICTS, type CardRating, type Tier, type Verdict } from './ratings'
+import {
+  commanderUses, DEFAULT_OPTIONS, rateCards, TIERS, VERDICTS,
+  type CardRating, type RatingOptions, type Tier, type Verdict,
+} from './ratings'
 import { parseNumberBox } from './score'
 
 type SortKey = 'name' | 'qty' | 'price' | 'value' | 'rate' | 'decks' | 'lists' | 'score'
@@ -48,8 +51,7 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
     query: '',
     tier: '' as Tier | '',
     verdict: '' as Verdict | '',
-    sellMin: 1,
-    keyMin: 50 as number | null,
+    opts: { ...DEFAULT_OPTIONS } as RatingOptions,
     shown: PAGE,
     ratings: null as CardRating[] | null,
   }
@@ -70,6 +72,9 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
       <label title="Never suggest selling a card that some commander plays in at least this share of its decks. Empty = off.">
         Key card if a commander plays it in ≥
         <input type="text" id="key-min" inputmode="decimal" size="4" autocomplete="off" /> %
+      </label>
+      <label class="check" title="Nonbasic lands are never suggested for selling (they go to Niche keep or Bulk instead).">
+        <input type="checkbox" id="keep-lands" /> Never sell lands
       </label>
     </section>
     <div id="card-totals" class="totals"></div>
@@ -100,7 +105,7 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
     const data = ctx.data()
     const col = ctx.collection()
     if (!data || !col) return []
-    state.ratings ??= rateCards(data, col.qty, state.sellMin, state.keyMin)
+    state.ratings ??= rateCards(data, col.qty, state.opts)
     return state.ratings
   }
 
@@ -289,8 +294,17 @@ export function initCardsView(root: HTMLElement, ctx: CardsViewContext) {
       timer = window.setTimeout(apply, 250)
     }
   }
-  bindBox('#sell-min', 'fcib.sellMin', '1', (v) => (state.sellMin = v ?? Infinity)) // empty: never suggest selling
-  bindBox('#key-min', 'fcib.keyMin', '50', (v) => (state.keyMin = v))
+  bindBox('#sell-min', 'fcib.sellMin', '1', (v) => (state.opts.sellMin = v ?? Infinity)) // empty: never suggest selling
+  bindBox('#key-min', 'fcib.keyMin', '50', (v) => (state.opts.keyMin = v))
+  const keepLands = q<HTMLInputElement>('#keep-lands')
+  try { keepLands.checked = localStorage.getItem('fcib.keepLands') !== '0' } catch { keepLands.checked = true }
+  state.opts.keepLands = keepLands.checked
+  keepLands.onchange = () => {
+    state.opts.keepLands = keepLands.checked
+    try { localStorage.setItem('fcib.keepLands', keepLands.checked ? '1' : '0') } catch { /* storage unavailable */ }
+    state.ratings = null
+    render()
+  }
   root.querySelectorAll<HTMLElement>('th[data-sort]').forEach((th) => {
     th.onclick = () => {
       const key = th.dataset.sort as SortKey

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { matchRows, mergeCollections } from './collection'
-import { commanderUses, playScore, rateCards, tierOf, verdictOf } from './ratings'
+import { commanderUses, DEFAULT_OPTIONS, playScore, rateCards, tierOf, verdictOf } from './ratings'
 import { buildNameIndex, type CardsData, type Commander, type Data } from './data'
 import { norm } from './names'
 import { applyFilters, deckPlan, listCards, parseNumberBox, roleCoverage, scoreCommander, weight } from './score'
@@ -201,7 +201,7 @@ describe('card ratings', () => {
     const uses = commanderUses(d, new Set([2, 5]))
     expect(uses.get(2)?.[0].inclusion).toBeCloseTo(0.4)
     expect(uses.has(5)).toBe(false) // Pricey is only on the budget page
-    const r = rateCards(d, new Map([[1, 3], [2, 1], [5, 1], [7, 2]]), 1)
+    const r = rateCards(d, new Map([[1, 3], [2, 1], [5, 1], [7, 2]]), { ...DEFAULT_OPTIONS, keyMin: null })
     const by = new Map(r.map((x) => [x.card, x]))
     expect(by.get(1)).toMatchObject({ qty: 3, tier: 'Staple', verdict: 'Keep', lists: 1 })
     expect(by.get(2)).toMatchObject({ tier: 'Niche', verdict: 'Niche keep', score: 33 })
@@ -214,10 +214,22 @@ describe('card ratings', () => {
     const d = { ...data(), commanders: { meta: {} as never, sections: [], commanders: [cmd] } }
     const qty = new Map([[2, 1]])
     const cheapSell = 0.1 // Niche costs €0.50, so without the key rule it would be "Sell"
-    expect(rateCards(d, qty, cheapSell, null)[0].verdict).toBe('Sell')
-    expect(rateCards(d, qty, cheapSell, 50)[0].verdict).toBe('Sell') // 40% < 50%
-    const r = rateCards(d, qty, cheapSell, 40)[0]
+    const opts = (keyMin: number | null) => ({ ...DEFAULT_OPTIONS, sellMin: cheapSell, keyMin })
+    expect(rateCards(d, qty, opts(null))[0].verdict).toBe('Sell')
+    expect(rateCards(d, qty, opts(50))[0].verdict).toBe('Sell') // 40% < 50%
+    const r = rateCards(d, qty, opts(40))[0]
     expect(r.verdict).toBe('Key card')
     expect(r.key?.commander.slug).toBe('a')
+  })
+
+  it('never suggests selling lands when keepLands is on', () => {
+    // Command Tower (idx 4, type Land, €0.30) is unranked here, so it would be Sell at a €0.10 threshold
+    const d = { ...data(), commanders: { meta: {} as never, sections: [], commanders: [cmd] } }
+    const qty = new Map([[4, 1]])
+    const opts = { sellMin: 0.1, keyMin: null, keepLands: true }
+    expect(rateCards(d, qty, opts)[0].verdict).toBe('Bulk')
+    expect(rateCards(d, qty, { ...opts, keepLands: false })[0].verdict).toBe('Sell')
+    expect(verdictOf('Fringe', 5, 1, false, false)).toBe('Bulk')
+    expect(verdictOf('Niche', 5, 1, false, false)).toBe('Niche keep')
   })
 })

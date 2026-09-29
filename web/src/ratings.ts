@@ -29,14 +29,32 @@ export function tierOf(rate: number | null, basic: boolean): Tier {
   return 'Fringe'
 }
 
+export interface RatingOptions {
+  /** € — rarely played cards worth at least this are suggested for selling. */
+  sellMin: number
+  /** Percent — a card is a key card when some commander plays it in at least this share of its decks (null = off). */
+  keyMin: number | null
+  /** Never suggest selling a nonbasic land. */
+  keepLands: boolean
+}
+
+export const DEFAULT_OPTIONS: RatingOptions = { sellMin: 1, keyMin: 50, keepLands: true }
+
 /**
  * Keep what gets played, and what some commander depends on (`keyCard`) even if it is rare
- * overall; sell the rest if worth at least `sellMin` €; everything else is bulk.
+ * overall; sell the rest if `sellable` and worth at least `sellMin` €;
+ * everything else is bulk.
  */
-export function verdictOf(tier: Tier, price: number | null, sellMin: number, keyCard = false): Verdict {
+export function verdictOf(
+  tier: Tier,
+  price: number | null,
+  sellMin: number,
+  keyCard = false,
+  sellable = true,
+): Verdict {
   if (tier === 'Staple' || tier === 'Playable') return 'Keep'
   if (keyCard && tier !== 'Basic land') return 'Key card'
-  if (price != null && price >= sellMin && tier !== 'Basic land') return 'Sell'
+  if (sellable && price != null && price >= sellMin && tier !== 'Basic land') return 'Sell'
   if (tier === 'Niche') return 'Niche keep'
   return 'Bulk'
 }
@@ -84,11 +102,8 @@ export function commanderUses(data: Data, wanted: Set<number>): Map<number, Comm
   return out
 }
 
-/**
- * `keyMin`: a card counts as a key card when some commander plays it in at least this
- * percentage of its decks (null = never).
- */
-export function rateCards(data: Data, qty: Map<number, number>, sellMin: number, keyMin: number | null = null): CardRating[] {
+export function rateCards(data: Data, qty: Map<number, number>, opts: RatingOptions = DEFAULT_OPTIONS): CardRating[] {
+  const { sellMin, keyMin, keepLands } = opts
   const { cards } = data
   const played = new Map<number, number>()
   cards.played.card.forEach((card, k) => played.set(card, k))
@@ -114,7 +129,7 @@ export function rateCards(data: Data, qty: Map<number, number>, sellMin: number,
       rank: k === undefined ? null : cards.played.rank[k],
       score: tier === 'Basic land' ? 0 : playScore(rate),
       tier,
-      verdict: verdictOf(tier, price, sellMin, isKey),
+      verdict: verdictOf(tier, price, sellMin, isKey, !(keepLands && cards.type[card] === data.landType)),
       lists: u.length,
       best: u[0] ?? null,
       key,
