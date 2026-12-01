@@ -59,13 +59,26 @@ npm test           # unit tests
 npm run build      # static site in web/dist (relative paths, host anywhere)
 ```
 
+## Weekly refresh on GitHub
+
+`.github/workflows/refresh.yml` runs every Monday (02:17 UTC, or by hand from the Actions tab):
+a full crawl from scratch (~2.5 h, same polite pace), `build`, tests and a sanity check
+(≥ 1,500 commanders), then publishes the web app and its data to GitHub Pages:
+
+- web app: https://myklek.github.io/FindCommanderInBulk/
+- data for MtgTrack: https://myklek.github.io/FindCommanderInBulk/data/
+
+If EDHREC refuses requests or the data looks short, the run fails and Pages keeps the
+previous week's data. The crawl log is kept as a run artifact for 30 days.
+
 ## 3. Serve the data to MtgTrack
 
 ```bash
 scripts/serve.sh        # serves web/public/data on port 8765, prints the URL
 ```
 
-In MtgTrack (Settings ▸ Integrations ▸ EDHREC Commanders) set Server to the printed URL and tap
+In MtgTrack (Settings ▸ Integrations ▸ EDHREC Commanders) set Server to the printed URL (or the
+GitHub Pages data URL above, which works anywhere) and tap
 Download Data; Decks ▸ ••• ▸ Find a Commander scores your binders on the phone.
 
 ## Scoring
