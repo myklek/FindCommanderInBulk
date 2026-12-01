@@ -59,6 +59,15 @@ npm test           # unit tests
 npm run build      # static site in web/dist (relative paths, host anywhere)
 ```
 
+## 3. Serve the data to MtgTrack
+
+```bash
+scripts/serve.sh        # serves web/public/data on port 8765, prints the URL
+```
+
+In MtgTrack (Settings ▸ Integrations ▸ EDHREC Commanders) set Server to the printed URL and tap
+Download Data; Decks ▸ ••• ▸ Find a Commander scores your binders on the phone.
+
 ## Scoring
 
 - **Synergy-weighted %**: owned share of the list, each card weighted by
