@@ -3,7 +3,7 @@ import { matchRows, mergeCollections } from './collection'
 import { commanderUses, DEFAULT_OPTIONS, playScore, rateCards, tierOf, verdictOf } from './ratings'
 import { buildNameIndex, type CardsData, type Commander, type Data } from './data'
 import { norm } from './names'
-import { applyFilters, deckPlan, listCards, parseNumberBox, roleCoverage, scoreCommander, weight } from './score'
+import { applyFilters, colorMask, DEFAULT_DECK, deckPlan, listCards, ownedPool, parseNumberBox, roleCoverage, scoreCommander, weight, type DeckOptions } from './score'
 
 describe('norm (mirrors crawler/fcib/names.py)', () => {
   it('strips accents, ligatures, curly quotes', () => {
@@ -109,9 +109,17 @@ describe('scoring', () => {
     expect(s.deckCost).toBeCloseTo(5.7)
     expect(s.cmdOwned).toBe(false)
     const plan = deckPlan(cmd, listCards(cmd, new Set([1]), 'main'), cards, types)
-    expect(plan.slots).toBe(63)
+    expect(plan.slots).toBe(60)
+    expect(plan.landSlots).toBe(39)
     expect(plan.have.map((l) => l.card)).toEqual([1])
-    expect(plan.shortfall).toBe(63 - 4)
+    expect(plan.shortfall).toBe(60 - 4)
+  })
+
+  it('quality counts owned cards only, unless a budget is set', () => {
+    expect(scoreCommander(cmd, cards, new Set(), 'main', types).quality).toBe(0)
+    expect(scoreCommander(cmd, cards, new Set([1, 2, 3, 6]), 'main', types).quality).toBeCloseTo(100)
+    const deck = { ...DEFAULT_DECK, budget: 1000 }
+    expect(scoreCommander(cmd, cards, new Set(), 'main', types, undefined, deck).quality).toBeCloseTo(100)
   })
 
   it('role coverage counts owned vs total per role', () => {
@@ -220,5 +228,75 @@ describe('card ratings', () => {
     const r = rateCards(d, qty, opts(40))[0]
     expect(r.verdict).toBe('Key card')
     expect(r.key?.commander.slug).toBe('a')
+  })
+})
+
+// Planner: cards 5 (Pricey, €100) and 6 (Unpriced) have no role; 2 (Niche, €0.50) draws.
+const roleless: Commander = {
+  slug: 'r', name: 'R', decks: 1000, rank: 1, ci: '', cmd: [0],
+  c: [5, 6, 2], s: [0, 0, 0], i: [950, 900, 100], src: [1, 1, 1], sec: [0, 0, 0],
+}
+const noQuotas = { ramp: 0, draw: 0, removal: 0, wipe: 0 }
+
+describe('deck plan', () => {
+  const deck = (d: Partial<DeckOptions>): DeckOptions => ({ ...DEFAULT_DECK, quotas: noQuotas, ...d })
+
+  it('fills role quotas before the most played cards', () => {
+    const list = listCards(roleless, new Set(), 'main')
+    const flex = deckPlan(roleless, list, cards, types, deck({ nonland: 2 }))
+    expect(flex.picks.map((p) => p.card)).toEqual([5, 6])
+    const withDraw = deckPlan(roleless, list, cards, types, deck({ nonland: 2, quotas: { ...noQuotas, draw: 1 } }))
+    expect(withDraw.picks.map((p) => p.card).sort()).toEqual([2, 5])
+    expect(withDraw.roles).toEqual([{ role: 'draw', target: 1, owned: 0, bought: 1, short: 0 }])
+  })
+
+  it('a partner takes a nonland slot', () => {
+    const pair = { ...roleless, cmd: [0, 7] }
+    const plan = deckPlan(pair, [], cards, types, deck({ nonland: 60 }))
+    expect(plan.slots).toBe(59)
+    expect(plan.landSlots).toBe(39)
+  })
+
+  it('budget upgrades the weakest owned card when affordable', () => {
+    const list = listCards(roleless, new Set([6]), 'main').filter((l) => l.card !== 5) // owned Unpriced (0.9), missing Niche
+    const weak = { ...roleless, i: [950, 50, 400] }
+    const l2 = listCards(weak, new Set([6]), 'main').filter((l) => l.card !== 5)
+    expect(deckPlan(weak, l2, cards, types, deck({ nonland: 1 })).picks.map((p) => p.card)).toEqual([6])
+    expect(deckPlan(weak, l2, cards, types, deck({ nonland: 1, budget: 0.3 })).picks.map((p) => p.card)).toEqual([6])
+    const up = deckPlan(weak, l2, cards, types, deck({ nonland: 1, budget: 1 }))
+    expect(up.picks.map((p) => p.card)).toEqual([2])
+    expect(up.buyCost).toBeCloseTo(0.5)
+    // Owned card already better than anything to buy: no swap.
+    expect(deckPlan(roleless, list, cards, types, deck({ nonland: 1, budget: 1 })).picks.map((p) => p.card)).toEqual([6])
+  })
+
+  it('uses owned on-color staples that are not on the list, never illegal ones', () => {
+    const only2 = { ...roleless, c: [2], s: [0], i: [400], src: [1], sec: [0] }
+    const owned = new Set([1])
+    const list = listCards(only2, owned, 'main')
+    const pool = ownedPool(cards, owned, types)
+    const plan = deckPlan(only2, list, cards, types, deck({ nonland: 2 }), pool)
+    const sol = plan.have.find((p) => p.card === 1)!
+    expect(sol.generic).toBe(true)
+    expect(sol.value).toBeCloseTo(0.4) // capped at the list's lowest inclusion
+    expect(deckPlan(only2, list, cards, types, deck({ nonland: 2, generics: false }), pool).have).toEqual([])
+    const banned = ownedPool({ ...cards, illegal: [1] }, owned, types)
+    expect(banned.generics).toEqual([])
+    // Off-color staples stay out: Fire // Ice is red, the commander colorless.
+    expect(ownedPool(cards, new Set([3]), types).generics).toEqual([])
+  })
+
+  it('curve, Karsten land suggestion and mana base', () => {
+    const withMv = { ...cards, mv: [4, 1, 2, 2, 0, 7, 3, 3], produces: ['', '', '', '', 'WUBRG', '', '', ''] }
+    const plan = deckPlan(roleless, listCards(roleless, new Set(), 'main'), withMv, types, deck({ nonland: 3 }))
+    expect(plan.curve).toEqual([0, 1, 1, 0, 0, 0, 1]) // Niche 2, Unpriced 3, Pricey 7
+    expect(plan.avgMv).toBeCloseTo((7 + 3 + 2 + 4) / 4)
+    expect(plan.suggestedLands).toBe(Math.round(31.42 + 3.13 * 4 - 0.28 * 0))
+    expect(colorMask('WUBRG')).toBe(31)
+    const gu = { ...roleless, ci: 'UG' }
+    const pool = ownedPool({ ...withMv, ci: ['', '', '', 'R', 'UG', '', '', 'B'] }, new Set([4]), types)
+    const mana = deckPlan(gu, [], { ...withMv, ci: ['', '', '', 'R', 'UG', '', '', 'B'] }, types, deck({}), pool)
+    expect(mana.fixers).toEqual([4])
+    expect(mana.fixTarget).toBe(6)
   })
 })
