@@ -197,3 +197,11 @@ footer { margin-top: 32px; color: var(--muted); font-size: 12px; }
   input[type="search"] { min-width: 0; flex: 1; }
   dialog { padding: 16px; }
 }
+
+.deck-controls { margin-top: 0; padding-top: 8px; border-top: 1px dashed var(--border); }
+.deck-controls strong { color: var(--text); }
+.roles-table { max-width: 420px; }
+.curve { display: flex; gap: 6px; align-items: flex-end; height: 96px; margin: 4px 0; }
+.curve .col { display: grid; justify-items: center; align-content: end; gap: 2px; width: 34px; }
+.curve .col div { width: 100%; min-height: 1px; background: var(--accent); border-radius: 3px 3px 0 0; }
+.chip { display: inline-block; font-size: 12px; border: 1px solid var(--border); border-radius: 4px; padding: 0 5px; margin: 1px 0; }

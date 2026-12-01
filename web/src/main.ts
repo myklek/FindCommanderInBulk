@@ -4,12 +4,12 @@ import { initCardsView } from './cardsView'
 import { fetchMeta, imageUrl, loadData, type Commander, type Data } from './data'
 import { norm } from './names'
 import {
-  applyFilters, deckPlan, listCards, parseNumberBox, roleCoverage, scoreCommander,
-  type Filters, type ListCard, type Scope, type Score,
+  applyFilters, DEFAULT_DECK, deckPlan, listCards, ownedPool, parseNumberBox, QUOTA_ROLES, roleCoverage, scoreCommander,
+  type DeckOptions, type DeckPlan, type Filters, type ListCard, type OwnedPool, type PlanCard, type QuotaRole, type Scope, type Score,
 } from './score'
 
-type SortKey = 'syn' | 'raw' | 'deck' | 'full' | 'decks' | 'name' | 'owned'
-const SORT_ASC: Record<SortKey, boolean> = { syn: false, raw: false, deck: true, full: true, decks: false, name: true, owned: false }
+type SortKey = 'syn' | 'raw' | 'quality' | 'deck' | 'full' | 'decks' | 'name' | 'owned'
+const SORT_ASC: Record<SortKey, boolean> = { syn: false, raw: false, quality: false, deck: true, full: true, decks: false, name: true, owned: false }
 const PAGE = 100
 const STORE_KEY = 'fcib.collection.v1'
 const COLORS = ['W', 'U', 'B', 'R', 'G'] as const
@@ -32,6 +32,8 @@ const state = {
   shown: PAGE,
   rows: [] as Row[],
   filters: { maxPrice: null, minSynergy: null } as Filters,
+  deck: { ...DEFAULT_DECK, quotas: { ...DEFAULT_DECK.quotas } } as DeckOptions,
+  pool: undefined as OwnedPool | undefined,
 }
 
 const $ = <T extends HTMLElement>(sel: string) => document.querySelector<T>(sel)!
@@ -61,6 +63,7 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
       <select id="rank">
         <option value="syn">Synergy-weighted % owned</option>
         <option value="raw">Raw % owned</option>
+        <option value="quality">Best deck you can build</option>
         <option value="deck">Cheapest to build a deck</option>
         <option value="full">Cheapest to complete full list</option>
       </select>
@@ -90,6 +93,20 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
     </label>
     <label class="check"><input type="checkbox" id="owned-only" /> Commander owned</label>
   </section>
+  <section class="controls deck-controls" aria-label="Deck template">
+    <strong class="small">Deck</strong>
+    <label title="Nonland cards beside a single commander (a partner takes one). The rest of the 100 are lands.">
+      Nonland cards <input type="text" id="nonland" inputmode="numeric" size="3" autocomplete="off" />
+    </label>
+    ${QUOTA_ROLES.map((r) => `<label title="Minimum ${r} cards, filled before the other slots">${r === 'wipe' ? 'Wipes' : r[0].toUpperCase() + r.slice(1)}
+      <input type="text" id="quota-${r}" inputmode="numeric" size="2" autocomplete="off" /></label>`).join('')}
+    <label title="Spend up to this on the deck (commander included): missing cards are bought by value per euro, and money left over upgrades your weakest cards. Empty = cheapest deck.">
+      Budget € <input type="text" id="budget" inputmode="decimal" placeholder="none" size="5" autocomplete="off" />
+    </label>
+    <label class="check" title="Owned cards in the commander's colors that are not on its EDHREC list, but played in at least 1% of decks overall, can fill slots.">
+      <input type="checkbox" id="generics" /> Use other owned staples
+    </label>
+  </section>
   <p class="hint" id="empty">Upload a ManaBox CSV export of your bulk to score every commander against it.</p>
   <div class="table-wrap">
     <table id="table">
@@ -101,7 +118,8 @@ document.querySelector<HTMLDivElement>('#app')!.innerHTML = `
         <th data-sort="syn" class="num">Synergy %</th>
         <th data-sort="raw" class="num">Owned %</th>
         <th data-sort="owned" class="num">Owned</th>
-        <th data-sort="deck" class="num" title="Buy the rest of a 100-card deck (owned cards first, basics free)">Deck cost</th>
+        <th data-sort="quality" class="num" title="How close the deck from your bulk (plus what the budget buys, if set) comes to the best deck its EDHREC list allows, by how often each card is played">Quality</th>
+        <th data-sort="deck" class="num" title="Buy the rest of the deck: role quotas first, owned cards first, lands free">Deck cost</th>
         <th data-sort="full" class="num" title="Buy every missing card of the list">Full list</th>
       </tr></thead>
       <tbody></tbody>
@@ -162,7 +180,11 @@ function rescore() {
   const data = state.data!
   const owned = state.collection?.owned ?? new Set<number>()
   const types = { land: data.landType, basic: data.basicType }
-  state.rows = data.commanders.commanders.map((c) => ({ c, s: scoreCommander(c, data.cards, owned, state.scope, types, state.filters) }))
+  state.pool = ownedPool(data.cards, owned, types)
+  state.rows = data.commanders.commanders.map((c) => ({
+    c,
+    s: scoreCommander(c, data.cards, owned, state.scope, types, state.filters, state.deck, state.pool),
+  }))
   render()
 }
 
@@ -170,6 +192,7 @@ function sortValue(r: Row, key: SortKey): number | string {
   switch (key) {
     case 'syn': return r.s.synPct
     case 'raw': return r.s.rawPct
+    case 'quality': return r.s.quality
     case 'deck': return r.s.deckCost
     case 'full': return r.s.fullCost
     case 'decks': return r.c.decks
@@ -188,7 +211,10 @@ function visibleRows(): Row[] {
     return true
   })
   const dir = state.asc ? 1 : -1
+  // "Best deck within budget": decks the budget cannot cover sink to the bottom.
+  const budgetFirst = state.sort === 'quality' && state.deck.budget != null
   return rows.sort((a, b) => {
+    if (budgetFirst && a.s.overBudget !== b.s.overBudget) return a.s.overBudget ? 1 : -1
     const va = sortValue(a, state.sort)
     const vb = sortValue(b, state.sort)
     const cmp = typeof va === 'string' ? va.localeCompare(vb as string) : va - (vb as number)
@@ -204,6 +230,12 @@ function render() {
     .map((r, i) => {
       const s = r.s
       const warn = s.shortfall > 0 ? ` <span class="muted" title="List too short to fill ${s.shortfall} slots">+${s.shortfall}</span>` : ''
+      const notes = [
+        s.roleShort ? `${s.roleShort} role slots the list cannot fill` : '',
+        s.suggestedLands != null && s.suggestedLands - s.lands >= 2 ? `curve wants ~${s.suggestedLands} lands, deck has ${s.lands}` : '',
+        s.fixTarget && s.fixers < s.fixTarget / 2 ? `only ${s.fixers} owned dual/fetch lands` : '',
+      ].filter(Boolean)
+      const flag = notes.length ? ` <span class="warn" title="${esc(notes.join('; '))}">!</span>` : ''
       return `<tr data-slug="${esc(r.c.slug)}">
         <td class="muted">${i + 1}</td>
         <td><button type="button" class="link" data-cards="${r.c.cmd.join(',')}">${esc(r.c.name)}</button>${s.cmdOwned ? ' <span class="badge">owned</span>' : ''}</td>
@@ -212,7 +244,8 @@ function render() {
         <td class="num strong">${pct(s.synPct)}</td>
         <td class="num">${pct(s.rawPct)}</td>
         <td class="num">${s.owned}/${s.total}</td>
-        <td class="num">${eur(s.deckCost)}${warn}</td>
+        <td class="num">${pct(s.quality)}${flag}</td>
+        <td class="num${s.overBudget ? ' warn' : ''}"${s.overBudget ? ' title="Over budget"' : ''}>${eur(s.deckCost)}${warn}</td>
         <td class="num">${eur(s.fullCost)}</td>
       </tr>`
     })
@@ -228,7 +261,7 @@ function setSort(key: SortKey, asc = SORT_ASC[key]) {
   state.sort = key
   state.asc = asc
   state.shown = PAGE
-  if (['syn', 'raw', 'deck', 'full'].includes(key)) $<HTMLSelectElement>('#rank').value = key
+  if (['syn', 'raw', 'quality', 'deck', 'full'].includes(key)) $<HTMLSelectElement>('#rank').value = key
   render()
 }
 
@@ -334,6 +367,82 @@ function cardRow(data: Data, l: ListCard, extra = ''): string {
   </tr>`
 }
 
+/** A deck plan card: list cards as usual; generic owned cards show their global play rate. */
+function planRow(data: Data, p: PlanCard): string {
+  const role = p.forRole ? ' <span class="tag" title="Picked to meet a role quota">role</span>' : ''
+  if (p.list) return cardRow(data, p.list).replace('</a>', `</a>${role}`)
+  const cards = data.cards
+  const name = cards.name[p.card]
+  const roles = cards.roles.filter((_, b) => cards.roles_mask[p.card] & (1 << b))
+  return `<tr>
+    <td><a href="https://scryfall.com/search?q=${encodeURIComponent(`!"${name}"`)}" target="_blank" rel="noopener" data-cards="${p.card}">${esc(name)}</a>
+      <span class="tag" title="Not on this commander's EDHREC list; an owned card played in at least 1% of the decks that can">generic</span>${role}</td>
+    <td class="muted">${esc(cards.types[cards.type[p.card]])}</td>
+    <td class="muted small">${roles.join(', ')}</td>
+    <td class="num muted" title="Not on the list">—</td>
+    <td class="num muted">—</td>
+    <td class="num">${priceCell(data, p.card)}</td>
+  </tr>`
+}
+
+const ROLE_LABEL: Record<QuotaRole, string> = { ramp: 'Ramp', draw: 'Card draw', removal: 'Removal', wipe: 'Board wipes' }
+const CURVE_LABELS = ['≤1', '2', '3', '4', '5', '6', '7+']
+
+function landChips(data: Data, ids: number[]): string {
+  return ids.map((i) => `<span class="chip hoverable" data-cards="${i}">${esc(data.cards.name[i])}</span>`).join(' ')
+}
+
+function planSection(data: Data, c: Commander, plan: DeckPlan, s: Score): string {
+  const generic = plan.have.filter((p) => p.generic).length
+  const budget = state.deck.budget
+  const many = c.cmd.length > 1 ? 's' : ''
+  const roleRows = plan.roles
+    .map((r) => `<tr><td>${ROLE_LABEL[r.role]}</td><td class="num">${r.target}</td><td class="num">${r.owned}</td>
+      <td class="num">${r.bought || ''}</td><td class="num ${r.short ? 'warn' : 'ok'}">${r.short ? `${r.short} short` : '✓'}</td></tr>`)
+    .join('')
+  const maxCurve = Math.max(1, ...plan.curve)
+  let curve = '<p class="muted small">No mana values in this data export; re-run the crawler build.</p>'
+  if (plan.avgMv != null && plan.suggestedLands != null) {
+    const diff = plan.suggestedLands - plan.landSlots
+    const advice = diff >= 2 ? ' <span class="warn">Consider more lands or a lower curve.</span>'
+      : diff <= -3 ? ' <span class="muted">Room for a few more spells.</span>' : ''
+    curve = `<div class="curve">${plan.curve
+      .map((n, k) => `<div class="col" title="${n} cards at mana value ${CURVE_LABELS[k]}"><span class="small">${n || ''}</span><div style="height:${(60 * n) / maxCurve}px"></div><span class="muted small">${CURVE_LABELS[k]}</span></div>`)
+      .join('')}</div>
+      <p class="small">Average mana value <strong>${plan.avgMv.toFixed(2)}</strong> (with the commander${many}).
+        Karsten's formula suggests <strong>${plan.suggestedLands}</strong> lands for this curve; the deck has ${plan.landSlots}.${advice}</p>`
+  }
+  const utility = plan.utilityLands.length ? `Owned lands from the list: ${landChips(data, plan.utilityLands)}. ` : ''
+  const fixers = plan.fixers.length ? `: ${landChips(data, plan.fixers.slice(0, 40))}${plan.fixers.length > 40 ? ' …' : ''}` : ''
+  const mana = plan.colors < 2
+    ? `<p class="small">${utility}The rest are basics.</p>`
+    : `<p class="small"><strong class="${plan.fixers.length < plan.fixTarget ? 'warn' : 'ok'}">${plan.fixers.length}</strong>
+        owned dual/fetch lands in these colors (aim for about ${plan.fixTarget} in a ${plan.colors}-color deck)${fixers}.
+        ${utility}The rest are basics.</p>`
+  const budgetNote = budget == null ? ''
+    : s.overBudget ? ` Budget ${eur(budget)}: <span class="warn">even the cheapest plan costs ${eur(s.deckCost)}</span>.`
+    : ` Budget ${eur(budget)}: ${eur(s.deckCost)} used; leftover money upgrades your weakest cards.`
+  return `
+    <h3>Deck plan</h3>
+    <p>${plan.slots} nonland cards + ${plan.landSlots} lands + commander${many}:
+      <strong>${plan.have.length}</strong> from your bulk${generic ? ` (${generic} generic staples not on the list)` : ''},
+      <strong>${plan.buy.length}</strong> to buy for ${eur(plan.buyCost)}${plan.shortfall ? `, <span class="warn">${plan.shortfall} slots nothing fills</span>` : ''}.${budgetNote}
+      Deck quality <strong>${pct(plan.quality)}</strong>: ${budget == null ? 'your bulk alone' : 'bulk plus budget buys'} against the best deck this list allows.</p>
+    ${plan.roles.length ? `<table class="cards roles-table"><thead><tr><th>Role</th><th class="num">Target</th><th class="num">Owned</th><th class="num">Buy</th><th class="num"></th></tr></thead><tbody>${roleRows}</tbody></table>` : ''}
+    <h3>Mana curve</h3>
+    ${curve}
+    <h3>Mana base</h3>
+    ${mana}
+    <h3>To buy (${plan.buy.length})</h3>
+    ${plan.buy.length
+      ? `<table class="cards"><thead>${CARD_HEAD}</thead><tbody>${plan.buy.map((p) => planRow(data, p)).join('')}</tbody></table>`
+      : '<p class="ok">Nothing to buy: your bulk covers every nonland slot.</p>'}
+    <details>
+      <summary>From your bulk (${plan.have.length})</summary>
+      <table class="cards"><thead>${CARD_HEAD}</thead><tbody>${plan.have.map((p) => planRow(data, p)).join('')}</tbody></table>
+    </details>`
+}
+
 const CARD_HEAD = '<tr><th>Card</th><th>Type</th><th>Roles</th><th class="num" title="Share of this commander\'s decks playing it">Played</th><th class="num">Synergy</th><th class="num">Price</th></tr>'
 
 function openDetail(slug: string) {
@@ -343,7 +452,8 @@ function openDetail(slug: string) {
   const { c, s } = row
   const owned = state.collection?.owned ?? new Set<number>()
   const { kept: list, excluded } = applyFilters(listCards(c, owned, state.scope), data.cards, state.filters)
-  const plan = deckPlan(c, list, data.cards, { land: data.landType, basic: data.basicType })
+  const cmdCost = c.cmd.reduce((sum, i) => sum + (owned.has(i) ? 0 : (data.cards.eur[i] ?? 0) / 100), 0)
+  const plan = deckPlan(c, list, data.cards, { land: data.landType, basic: data.basicType }, state.deck, state.pool, cmdCost)
   const roles = roleCoverage(list, data.cards)
   const missing = list.filter((l) => !l.owned)
   const have = list.filter((l) => l.owned)
@@ -361,13 +471,14 @@ function openDetail(slug: string) {
       <button type="button" class="close" aria-label="Close">×</button>
     </div>
     <div class="tiles">
+      <div class="tile"><span>Deck quality</span><strong>${pct(s.quality)}</strong></div>
       <div class="tile"><span>Synergy-weighted</span><strong>${pct(s.synPct)}</strong></div>
       <div class="tile"><span>Cards owned</span><strong>${s.owned} / ${s.total}</strong></div>
       <div class="tile"><span>Deck cost</span><strong>${eur(s.deckCost)}</strong></div>
       <div class="tile"><span>Full list cost</span><strong>${eur(s.fullCost)}</strong></div>
     </div>
     ${s.unknownPrices ? `<p class="muted small">${s.unknownPrices} missing cards have no price and count as €0.</p>` : ''}
-    <h3>Role coverage</h3>
+    <h3>Role coverage of the list</h3>
     <div class="roles">
       ${roles
         .map((r, b) => {
@@ -378,13 +489,7 @@ function openDetail(slug: string) {
         })
         .join('')}
     </div>
-    <h3>Deck plan</h3>
-    <p>${plan.slots} nonland slots: <strong>${plan.have.length}</strong> from your bulk,
-      <strong>${plan.buy.length}</strong> to buy${plan.shortfall ? `, ${plan.shortfall} not covered by the list` : ''}.
-      Lands: basics plus any owned lands.</p>
-    ${plan.buy.length
-      ? `<table class="cards"><thead>${CARD_HEAD}</thead><tbody>${plan.buy.map((l) => cardRow(data, l)).join('')}</tbody></table>`
-      : '<p class="ok">Nothing to buy: your bulk covers every nonland slot.</p>'}
+    ${planSection(data, c, plan, s)}
     <details>
       <summary>All missing cards (${missing.length}), by weight</summary>
       <table class="cards"><thead>${CARD_HEAD}</thead><tbody>${missing.map((l) => cardRow(data, l)).join('')}</tbody></table>
@@ -512,6 +617,23 @@ function wire() {
   bindFilterBox('#price', 'fcib.maxPrice', false, (v) => (state.filters = { ...state.filters, maxPrice: v }))
   bindFilterBox('#min-syn', 'fcib.minSynergy', true, (v) => (state.filters = { ...state.filters, minSynergy: v }))
   bindFilterBox('#min-owned', 'fcib.minOwned', false, (v) => (state.minOwned = v), '30')
+  const int = (v: number | null, dflt: number, max: number) => Math.min(max, Math.round(v ?? dflt))
+  bindFilterBox('#nonland', 'fcib.nonland', false, (v) => (state.deck = { ...state.deck, nonland: int(v, DEFAULT_DECK.nonland, 99) }), String(DEFAULT_DECK.nonland))
+  for (const r of QUOTA_ROLES) {
+    bindFilterBox(`#quota-${r}`, `fcib.quota.${r}`, false, (v) => {
+      state.deck = { ...state.deck, quotas: { ...state.deck.quotas, [r]: int(v, 0, 99) } }
+    }, String(DEFAULT_DECK.quotas[r]))
+  }
+  bindFilterBox('#budget', 'fcib.budget', false, (v) => (state.deck = { ...state.deck, budget: v }))
+  const generics = $<HTMLInputElement>('#generics')
+  generics.checked = DEFAULT_DECK.generics
+  try { generics.checked = (localStorage.getItem('fcib.generics') ?? '1') === '1' } catch { /* storage unavailable */ }
+  state.deck = { ...state.deck, generics: generics.checked }
+  generics.onchange = () => {
+    state.deck = { ...state.deck, generics: generics.checked }
+    try { localStorage.setItem('fcib.generics', generics.checked ? '1' : '0') } catch { /* storage unavailable */ }
+    if (state.data) rescore()
+  }
   $<HTMLInputElement>('#owned-only').onchange = (e) => {
     state.ownedOnly = (e.target as HTMLInputElement).checked
     render()

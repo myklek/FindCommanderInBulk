@@ -18,7 +18,7 @@ Everything lives in one SQLite database, `crawler/fcib.sqlite` (`--db` to change
 | table | contents |
 |---|---|
 | `pages` | raw HTTP cache (zlib JSON), incl. 403/404 "missing" markers |
-| `cards`, `printings` | Scryfall paper cards by oracle_id (type, colors, cheapest EUR/USD, role bitmask); printing id → oracle_id (NULL = token/art card) |
+| `cards`, `printings` | Scryfall paper cards by oracle_id (type, colors, mana value, lands' colors, Commander legality, cheapest EUR/USD, role bitmask); printing id → oracle_id (NULL = token/art card) |
 | `commanders`, `commander_parts` | EDHREC commanders/pairs (decks, rank, colors, crawl state) and their commander card(s) |
 | `commander_cards` | each commander's list: card, page (`main`/`budget`), synergy, inclusion, section |
 | `unresolved`, `meta` | EDHREC cards not matched to Scryfall; build metadata |
@@ -74,10 +74,37 @@ Download Data; Decks ▸ ••• ▸ Find a Commander scores your binders on t
   `max(synergy, 0) + 0.1 × inclusion`. This way staples like Sol Ring barely
   move the ranking.
 - **Raw %**: owned cards / list cards (basic lands excluded).
-- **Deck cost**: the price of building a 100-card deck. Owned list cards fill
-  the 63 nonland slots first (62 for pairs), ordered by EDHREC inclusion. The
-  most-played missing cards fill the rest. Lands are basics plus owned lands and
-  count as free. An unowned commander is included in the cost.
+- **Deck cost**: the price of building a 100-card deck from the **deck plan** below. An unowned
+  commander is included in the cost.
+- **Quality**: how close the planned deck comes to the best deck its EDHREC list allows, by
+  EDHREC inclusion (how often each card is played with that commander). Without a budget
+  only owned cards count, so it says how good a deck your bulk alone makes; with a budget the
+  cards it buys count too, and decks the budget can't cover sink to the bottom.
+
+### Deck plan
+
+The **Deck** row sets the deck template (remembered per browser):
+
+- **Nonland cards** (default 60; a partner takes one): the rest of the 100 are lands. Most
+  Commander decks run 36–38 lands, so 60–63 nonland cards.
+- **Role quotas** (ramp 10, draw 10, removal 10, wipes 3, after the Command Zone template):
+  filled first, owned cards before bought ones; a card with two roles counts for both. The
+  detail view shows what each role still lacks when even the full list can't fill it.
+- The remaining slots take owned list cards, then the most played missing ones.
+- **Use other owned staples** (on by default): owned cards in the commander's colors that are
+  not on its list (EDHREC caps each category at about 50 cards) but are played in ≥ 1% of
+  decks overall can fill slots, marked *generic*. They are valued below every list card, and
+  cards banned in Commander are never used.
+- **Budget €** (optional): missing cards are bought by value per euro (inclusion ÷ price) instead
+  of by popularity, and money left after the cheapest deck replaces the weakest owned flex cards
+  with the best-value upgrades. Quota picks are never swapped out.
+
+The detail view also shows the plan's **mana curve** with Frank Karsten's 99-card land count
+(31.42 + 3.13 × average mana value − 0.28 × cheap ramp/draw spells, commander included), and
+the **mana base**: owned dual and fetch lands in the commander's colors, against a rough target
+(6 / 10 / 12 / 14 for 2–5 colors). Lands are owned lands plus basics and count as free. A `!` in
+the Quality column flags role gaps, a curve that wants 2+ more lands, or few owned fixing lands.
+
 - **Full list cost**: every missing card of the list.
 
 Prices are the cheapest paper printing's Scryfall EUR price (Cardmarket). If a card

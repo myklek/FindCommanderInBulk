@@ -35,7 +35,10 @@ CREATE TABLE IF NOT EXISTS cards (
     roles      INTEGER NOT NULL,       -- bitmask, see meta.roles
     faces      TEXT NOT NULL,          -- JSON list of face names
     alt_names  TEXT NOT NULL,          -- JSON list of flavor names
-    image_id   TEXT                    -- printing id used for the card image (cards.scryfall.io)
+    image_id   TEXT,                   -- printing id used for the card image (cards.scryfall.io)
+    mv         REAL,                   -- mana value
+    produces   TEXT,                   -- lands: colors it makes or fetches, WUBRG order
+    legal      INTEGER                 -- 1 if legal in Commander
 );
 CREATE INDEX IF NOT EXISTS cards_name ON cards(name);
 
@@ -119,6 +122,9 @@ def _migrate(conn: sqlite3.Connection) -> None:
     cols = {r["name"] for r in conn.execute("PRAGMA table_info(cards)")}
     if "image_id" not in cols:
         conn.execute("ALTER TABLE cards ADD COLUMN image_id TEXT")
+    for col, decl in (("mv", "REAL"), ("produces", "TEXT"), ("legal", "INTEGER")):
+        if col not in cols:
+            conn.execute(f"ALTER TABLE cards ADD COLUMN {col} {decl}")
 
 
 def get_meta(conn: sqlite3.Connection, key: str) -> str | None:

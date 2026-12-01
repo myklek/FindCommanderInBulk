@@ -211,6 +211,11 @@ def export(conn: sqlite3.Connection, out_dir: Path, report_path: Path, limit: in
         "eur": eur,
         "est": est,
         "roles_mask": [c.roles for c in ordered],
+        "mv": [round(c.mv) for c in ordered],
+        # Lands: colors made or fetched (WUBRG order); "" for everything else.
+        "produces": [c.produces for c in ordered],
+        # Cards not legal in Commander (banned, un-cards, …), by index.
+        "illegal": [i for i, c in enumerate(ordered) if not c.legal],
         # EDHREC global play stats (sparse, parallel arrays keyed by card index).
         "played": _played(conn, idx_of),
         # Printing id for image previews; only for cards the app can show (list cards and commanders).

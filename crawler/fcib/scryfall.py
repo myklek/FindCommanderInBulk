@@ -24,6 +24,10 @@ SKIP_LAYOUTS = {"token", "double_faced_token", "emblem", "art_series", "planar",
 # Printings whose price is not representative of a playable copy.
 SKIP_PRICE_SET_TYPES = {"memorabilia", "token", "minigame"}
 
+# Basic land types → color, to read which colors a fetch land can find.
+BASIC_COLORS = {"Plains": "W", "Island": "U", "Swamp": "B", "Mountain": "R", "Forest": "G"}
+WUBRG = "WUBRG"
+
 TYPE_ORDER = ["Creature", "Land", "Planeswalker", "Battle", "Instant", "Sorcery", "Artifact", "Enchantment"]
 
 # Role → Scryfall oracle tag slugs (child tags are included automatically).
@@ -55,6 +59,11 @@ class Card:
     faces: list[str] = field(default_factory=list)
     image_id: str | None = None
     image_rank: tuple = ()
+    mv: float = 0.0
+    # Lands only: colors (WUBRG order) the land can make or fetch.
+    produces: str = ""
+    # Commander-legal (not banned, not an un-card or Alchemy-only card).
+    legal: bool = True
 
 
 def primary_type(type_line: str) -> str:
@@ -63,6 +72,17 @@ def primary_type(type_line: str) -> str:
         if t in front:
             return t
     return "Other"
+
+
+def land_colors(c: dict) -> str:
+    """Colors a land taps for, or can fetch (fetch lands make no mana themselves)."""
+    colors = set(c.get("produced_mana") or [])
+    faces = c.get("card_faces") or []
+    text = c.get("oracle_text") or (faces[0].get("oracle_text", "") if faces else "")
+    if "search your library for" in text.lower():
+        found = {col for name, col in BASIC_COLORS.items() if name in text}
+        colors |= found or (set(WUBRG) if "basic land card" in text.lower() else set())
+    return "".join(x for x in WUBRG if x in colors)
 
 
 def _oracle_id(c: dict) -> str | None:
@@ -150,6 +170,9 @@ def load_cards(default_cards: Path) -> tuple[dict[str, Card], set[str]]:
                 basic="Basic" in type_line.split(" // ")[0] and "Land" in type_line,
                 ci="".join(c.get("color_identity", [])),
                 faces=[f["name"] for f in c.get("card_faces", []) if f.get("name")],
+                mv=float(c.get("cmc") or 0),
+                produces=land_colors(c) if "Land" in type_line.split(" // ")[0] else "",
+                legal=(c.get("legalities") or {}).get("commander") == "legal",
             )
         card.printings.append(c["id"])
         rank = _image_rank(c)
@@ -221,10 +244,12 @@ def save_cards(conn: sqlite3.Connection, cards: dict[str, Card], ignored: set[st
         conn.execute("DELETE FROM printings")
         conn.execute("DELETE FROM cards")
         conn.executemany(
-            "INSERT INTO cards(oracle_id, name, type, basic, ci, eur, usd, roles, faces, alt_names, image_id) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT INTO cards(oracle_id, name, type, basic, ci, eur, usd, roles, faces, alt_names, image_id, mv, produces, legal)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             [
                 (c.oracle_id, c.name, c.type, int(c.basic), c.ci, c.eur, c.usd, c.roles,
-                 json.dumps(c.faces, ensure_ascii=False), json.dumps(sorted(c.alt_names), ensure_ascii=False), c.image_id)
+                 json.dumps(c.faces, ensure_ascii=False), json.dumps(sorted(c.alt_names), ensure_ascii=False), c.image_id,
+                 c.mv, c.produces, int(c.legal))
                 for c in cards.values()
             ],
         )
@@ -241,6 +266,7 @@ def load_cards_db(conn: sqlite3.Connection) -> tuple[dict[str, Card], set[str]]:
             oracle_id=r["oracle_id"], name=r["name"], type=r["type"], basic=bool(r["basic"]), ci=r["ci"],
             eur=r["eur"], usd=r["usd"], roles=r["roles"],
             faces=json.loads(r["faces"]), alt_names=set(json.loads(r["alt_names"])), image_id=r["image_id"],
+            mv=r["mv"] or 0.0, produces=r["produces"] or "", legal=r["legal"] is None or bool(r["legal"]),
         )
         for r in conn.execute("SELECT * FROM cards")
     }
@@ -258,7 +284,7 @@ def refresh_cards(conn: sqlite3.Connection, client: PoliteClient, cache_dir: Pat
     default_cards = fetch_bulk(client, cache_dir, "default_cards")
     oracle_tags = fetch_bulk(client, cache_dir, "oracle_tags")
     # Bump the version when the parsed card format changes, to force a reload.
-    source = f"v2 {default_cards.name} {oracle_tags.name}"
+    source = f"v3 {default_cards.name} {oracle_tags.name}"
     if get_meta(conn, "scryfall_source") == source:
         return False
     print("parsing Scryfall bulk data…")

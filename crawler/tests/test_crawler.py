@@ -117,3 +117,15 @@ class IndexTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LandColorsTest(unittest.TestCase):
+    def test_land_colors(self):
+        from fcib.scryfall import land_colors
+
+        self.assertEqual(land_colors({"produced_mana": ["G", "U"]}), "UG")
+        fetch = "{T}, Pay 1 life, Sacrifice Polluted Delta: Search your library for an Island or Swamp card, put it onto the battlefield."
+        self.assertEqual(land_colors({"oracle_text": fetch}), "UB")
+        wilds = "{T}, Sacrifice Evolving Wilds: Search your library for a basic land card, put it onto the battlefield tapped."
+        self.assertEqual(land_colors({"oracle_text": wilds}), "WUBRG")
+        self.assertEqual(land_colors({"produced_mana": ["C"]}), "")
