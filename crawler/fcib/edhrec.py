@@ -59,7 +59,10 @@ def page_key(slug: str, budget: bool = False) -> str:
     return _key(page_path(slug, budget))
 
 
-def _iter_ranked(client: PoliteClient, first: str, min_decks: int):
+TOP_CARDS_KEY = "edhrec/" + TOP_CARD_RANKINGS[0].removesuffix(".json")
+
+
+def _iter_ranked(client: PoliteClient, first: str, min_decks: int, force: bool = False):
     """Yield raw cardviews with more than ``min_decks`` decks from a paginated ranking.
 
     Rankings are sorted by deck count, so paging stops at the first page that
@@ -67,7 +70,7 @@ def _iter_ranked(client: PoliteClient, first: str, min_decks: int):
     """
     path: str | None = first
     while path:
-        page = client.get_json(BASE + path, _key(path))
+        page = client.get_json(BASE + path, _key(path), force)
         if page is None:
             raise RuntimeError(f"EDHREC ranking page missing: {path}")
         # First page wraps the list in container/json_dict; continuation pages are flat.
@@ -81,17 +84,17 @@ def _iter_ranked(client: PoliteClient, first: str, min_decks: int):
         path = lists[-1].get("more")
 
 
-def iter_index(client: PoliteClient, min_decks: int):
+def iter_index(client: PoliteClient, min_decks: int, force: bool = False):
     """Yield commanders (incl. partner/background pairs) with more than ``min_decks`` decks."""
-    for v in _iter_ranked(client, INDEX_FIRST, min_decks):
+    for v in _iter_ranked(client, INDEX_FIRST, min_decks, force):
         yield IndexEntry(slug=v["slug"], name=v["name"], decks=v["num_decks"], rank=v.get("rank", 0))
 
 
-def iter_top_cards(client: PoliteClient, min_decks: int):
+def iter_top_cards(client: PoliteClient, min_decks: int, force: bool = False):
     """Yield cards ranked by how many decks play them, down to ``min_decks``: the overall
     (nonland, past 2 years) ranking, then the land ranking. ``rank`` is within its ranking."""
     for first in TOP_CARD_RANKINGS:
-        for rank, v in enumerate(_iter_ranked(client, first, min_decks), 1):
+        for rank, v in enumerate(_iter_ranked(client, first, min_decks, force), 1):
             yield TopCard(
                 printing_id=v.get("id"),
                 name=v["name"],
@@ -101,9 +104,9 @@ def iter_top_cards(client: PoliteClient, min_decks: int):
             )
 
 
-def fetch_commander(client: PoliteClient, slug: str, budget: bool = False) -> CommanderPage | None:
+def fetch_commander(client: PoliteClient, slug: str, budget: bool = False, force: bool = False) -> CommanderPage | None:
     path = page_path(slug, budget)
-    data = client.get_json(BASE + path, _key(path))
+    data = client.get_json(BASE + path, _key(path), force)
     return parse_commander(data) if data else None
 
 

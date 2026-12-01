@@ -1,6 +1,7 @@
 """CLI: python -m fcib {crawl,build,export,all} [options]. Run from the crawler/ directory.
 
 crawl   fetch EDHREC commander pages and the top-cards ranking into the SQLite page cache
+refresh weekly partial crawl: index, new and fast-growing commanders, the oldest share of the rest
 build   refresh Scryfall cards, ingest cached EDHREC pages into tables, export web JSON
 export  only export web JSON from the database
 all     crawl, then build
@@ -14,7 +15,7 @@ import sys
 from pathlib import Path
 
 from . import build as build_mod
-from . import db, edhrec, scryfall
+from . import db, edhrec, refresh, scryfall
 from .http import Blocked, BudgetExhausted, PoliteClient
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -76,6 +77,40 @@ def cmd_crawl(args, conn: sqlite3.Connection) -> int:
     return 0
 
 
+def cmd_refresh(args, conn: sqlite3.Connection) -> int:
+    client = PoliteClient(db.PageStore(conn), min_interval=args.interval, max_requests=args.max_requests)
+    try:
+        entries = list(edhrec.iter_index(client, args.min_decks, force=True))
+        entries = entries[: args.limit] if args.limit else entries
+        plan = refresh.plan_refresh(
+            entries, refresh.ingested_decks(conn), refresh.page_times(conn),
+            budget_pages=args.budget, growth=args.growth, share=args.share,
+        )
+        pages = plan.pages
+        eta = len(pages) * (args.interval + 0.5) / 60
+        print(
+            f"{len(entries)} commanders > {args.min_decks} decks; refreshing {len(pages)} pages (~{eta:.0f} min): "
+            f"{len(plan.new)} new, {len(plan.grown)} grown ≥{args.growth:.0%}, {len(plan.rolling)} oldest",
+            flush=True,
+        )
+        for n, (slug, budget) in enumerate(pages, 1):
+            page = edhrec.fetch_commander(client, slug, budget, force=True)
+            print(f"[{n}/{len(pages)}] {slug}{' (budget)' if budget else ''}: {'ok' if page else 'missing'}", flush=True)
+        if args.cards and refresh.top_cards_due(conn, args.cards_max_age_days):
+            print(f"top-cards rankings older than {args.cards_max_age_days:g} days; refetching …", flush=True)
+            before = client.requests_made
+            n = sum(1 for _ in edhrec.iter_top_cards(client, args.card_min_decks, force=True))
+            print(f"top-cards rankings: {n} cards, {client.requests_made - before} requests", flush=True)
+    except BudgetExhausted as e:
+        print(f"stopped: {e}. Re-run to continue.")
+    except Blocked as e:
+        print(f"stopped, EDHREC may be refusing requests: {e}", file=sys.stderr)
+        return 2
+    finally:
+        print(f"{client.requests_made} EDHREC requests this run")
+    return 0
+
+
 def cmd_build(args, conn: sqlite3.Connection) -> int:
     store = db.PageStore(conn)
     sf = PoliteClient(store, min_interval=0.2, jitter=0.1, max_age_days=1)
@@ -107,24 +142,31 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="fcib", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--db", type=Path, default=DB, help=f"SQLite database (default {DB.relative_to(ROOT)})")
     sub = p.add_subparsers(dest="cmd", required=True)
-    for name in ("crawl", "build", "export", "all"):
+    for name in ("crawl", "refresh", "build", "export", "all"):
         s = sub.add_parser(name)
         s.add_argument("--limit", type=int, help="only the N most popular commanders (for testing)")
         if name != "export":
             s.add_argument("--min-decks", type=int, default=1000, help="keep commanders with more than this many decks")
             s.add_argument("--card-min-decks", type=int, default=0, help="stop the top-cards ranking below this many decks")
-        if name in ("crawl", "all"):
+        if name in ("crawl", "refresh", "all"):
             s.add_argument("--interval", type=float, default=2.0, help="seconds between EDHREC requests (plus up to 1s jitter)")
             s.add_argument("--max-requests", type=int, default=300, help="EDHREC request budget per run")
-            s.add_argument("--max-age-days", type=float, help="refetch cached pages older than this (manual refresh)")
             s.add_argument("--no-budget", dest="budget", action="store_false", help="skip budget pages")
             s.add_argument("--no-cards", dest="cards", action="store_false", help="skip the top-cards ranking")
+        if name in ("crawl", "all"):
+            s.add_argument("--max-age-days", type=float, help="refetch cached pages older than this (manual refresh)")
+        if name == "refresh":
+            s.add_argument("--growth", type=float, default=0.10, help="refetch commanders whose deck count grew by this share")
+            s.add_argument("--share", type=float, default=0.25, help="share of the other pages refreshed per run, oldest first")
+            s.add_argument("--cards-max-age-days", type=float, default=28, help="refetch the top-cards ranking when older than this")
     args = p.parse_args(argv)
 
     conn = open_db(args.db)
     try:
         if args.cmd == "crawl":
             return cmd_crawl(args, conn)
+        if args.cmd == "refresh":
+            return cmd_refresh(args, conn)
         if args.cmd == "build":
             return cmd_build(args, conn)
         if args.cmd == "export":

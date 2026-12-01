@@ -62,11 +62,18 @@ npm run build      # static site in web/dist (relative paths, host anywhere)
 ## Weekly refresh on GitHub
 
 `.github/workflows/refresh.yml` runs every Monday (02:17 UTC, or by hand from the Actions tab):
-a full crawl from scratch (~2.5 h, same polite pace), `build`, tests and a sanity check
-(≥ 1,500 commanders), then publishes the web app and its data to GitHub Pages:
+tests, a partial crawl (`python -m fcib refresh`), `build` and a sanity check (≥ 1,500
+commanders), then publishes the web app and its data to GitHub Pages:
 
 - web app: https://myklek.github.io/FindCommanderInBulk/
 - data for MtgTrack: https://myklek.github.io/FindCommanderInBulk/data/
+
+`refresh` refetches the commander index every run, then only: commanders not crawled yet,
+commanders whose deck count grew ≥ 10% since the last build, and the oldest quarter of the
+other main and budget pages (so every page is at most ~4 weeks old). The top-cards ranking is
+refetched when older than 28 days. That is ~850 requests (~40 min) a week instead of ~3,400.
+The crawl database is kept between runs as the `fcib.sqlite.gz` asset of the `crawl-cache`
+release; if it is missing, the run does a full crawl.
 
 If EDHREC refuses requests or the data looks short, the run fails and Pages keeps the
 previous week's data. The crawl log is kept as a run artifact for 30 days.
