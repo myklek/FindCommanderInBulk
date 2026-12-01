@@ -74,14 +74,14 @@ class PoliteClient:
         req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": accept})
         return urllib.request.urlopen(req, timeout=60)
 
-    def get_json(self, url: str, key: str) -> dict | None:
-        """Return parsed JSON for ``url``, using the cache under ``key``.
+    def get_json(self, url: str, key: str, force: bool = False) -> dict | None:
+        """Return parsed JSON for ``url``, using the cache under ``key`` unless ``force``.
 
         Returns None when the page does not exist (404/403 from EDHREC's S3-backed
         CDN); that outcome is cached too so it is not retried every run.
         """
         row = self.store.get(key)
-        if row is not None and self._fresh(row["fetched_at"]):
+        if row is not None and not force and self._fresh(row["fetched_at"]):
             return PageStore.decode(row["body"]) if row["body"] is not None else None
 
         for attempt in range(self.max_retries + 1):

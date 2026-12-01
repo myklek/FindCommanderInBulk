@@ -1,4 +1,6 @@
-# Weekly: crawl EDHREC from scratch, rebuild the data, publish the web app + data to GitHub Pages.
+# Weekly: refresh the EDHREC crawl (partial, see crawler/fcib/refresh.py), rebuild the data,
+# publish the web app + data to GitHub Pages. The crawl database is kept between runs as an
+# asset of the `crawl-cache` release; without it the run does a full crawl (~2.5 h).
 # MtgTrack downloads from https://<owner>.github.io/<repo>/data/
 name: Weekly EDHREC refresh
 
@@ -8,7 +10,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write # crawl-cache release
   pages: write
   id-token: write
 
@@ -16,10 +18,14 @@ concurrency:
   group: refresh
   cancel-in-progress: false
 
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
 jobs:
   refresh:
     runs-on: ubuntu-latest
-    # A full crawl is ~3,400 polite requests (~2.5 h).
+    # A weekly refresh is ~850–1,200 requests (~40 min); a full crawl ~3,400 (~2.5 h).
     timeout-minutes: 330
     environment:
       name: github-pages
@@ -42,11 +48,20 @@ jobs:
           (cd crawler && python -m unittest discover -s tests)
           (cd web && npm ci && npm test)
 
+      - name: Restore crawl cache
+        run: |
+          if gh release download crawl-cache --pattern fcib.sqlite.gz --dir crawler; then
+            gunzip crawler/fcib.sqlite.gz
+            echo "restored crawl cache ($(du -h crawler/fcib.sqlite | cut -f1))"
+          else
+            echo "no crawl cache yet: this run does a full crawl"
+          fi
+
       - name: Crawl EDHREC
         working-directory: crawler
         shell: bash # pipefail, so a refused crawl still fails the step through `tee`
         # Exits non-zero if EDHREC starts refusing requests: the job fails and Pages keeps last week's data.
-        run: python -m fcib crawl --max-requests 5000 2>&1 | tee crawl.log
+        run: python -m fcib refresh --max-requests 5000 2>&1 | tee crawl.log
 
       - name: Build data
         working-directory: crawler
@@ -62,6 +77,21 @@ jobs:
           assert meta["commanders"] >= 1500, "too few commanders"
           assert meta["ranked_cards"] >= 20000, "card ranking incomplete"
           PY
+
+      - name: Save crawl cache
+        run: |
+          python - <<'PY'
+          import sqlite3
+          db = sqlite3.connect("crawler/fcib.sqlite")
+          db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+          db.execute("VACUUM")
+          db.close()
+          PY
+          gzip -1 -c crawler/fcib.sqlite > fcib.sqlite.gz
+          ls -lh fcib.sqlite.gz
+          gh release view crawl-cache > /dev/null 2>&1 || gh release create crawl-cache --prerelease \
+            --title "Crawl cache" --notes "SQLite crawl database reused by the weekly refresh workflow. Not a release."
+          gh release upload crawl-cache fcib.sqlite.gz --clobber
 
       - name: Build web app
         working-directory: web

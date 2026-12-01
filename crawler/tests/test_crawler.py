@@ -90,7 +90,7 @@ class FakeClient:
         self.pages = pages
         self.calls = []
 
-    def get_json(self, url, key):
+    def get_json(self, url, key, force=False):
         path = url.removeprefix(edhrec.BASE)
         self.calls.append(path)
         return self.pages.get(path)
@@ -129,3 +129,32 @@ class LandColorsTest(unittest.TestCase):
         wilds = "{T}, Sacrifice Evolving Wilds: Search your library for a basic land card, put it onto the battlefield tapped."
         self.assertEqual(land_colors({"oracle_text": wilds}), "WUBRG")
         self.assertEqual(land_colors({"produced_mana": ["C"]}), "")
+
+
+class RefreshPlanTest(unittest.TestCase):
+    def test_new_grown_and_oldest_share(self):
+        from fcib.edhrec import IndexEntry, page_key
+        from fcib.refresh import plan_refresh
+
+        entries = [IndexEntry(f"c{i}", f"C{i}", 2000, i) for i in range(8)]
+        entries.append(IndexEntry("fresh", "Fresh", 1500, 9))  # never crawled
+        prev = {f"c{i}": 2000 for i in range(8)}
+        prev["c7"] = 1500  # 2000 decks now: grew 33%
+        times = {}
+        for i in range(8):
+            times[page_key(f"c{i}")] = 100 + i  # c0 oldest
+            times[page_key(f"c{i}", True)] = 200 - i  # c7 oldest budget page
+        plan = plan_refresh(entries, prev, times, share=0.25)
+        self.assertEqual(plan.new, [("fresh", False), ("fresh", True)])
+        self.assertEqual(plan.grown, [("c7", False), ("c7", True)])
+        # 7 remaining pages per kind × 0.25 → 2 oldest of each
+        self.assertEqual(plan.rolling, [("c0", False), ("c1", False), ("c6", True), ("c5", True)])
+
+    def test_empty_cache_is_a_full_crawl(self):
+        from fcib.edhrec import IndexEntry
+        from fcib.refresh import plan_refresh
+
+        entries = [IndexEntry(f"c{i}", f"C{i}", 2000, i) for i in range(3)]
+        plan = plan_refresh(entries, {}, {}, budget_pages=False)
+        self.assertEqual(len(plan.new), 3)
+        self.assertEqual(plan.grown + plan.rolling, [])
