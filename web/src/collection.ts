@@ -52,7 +52,6 @@ export function parseCsv(file: File): Promise<Row[]> {
     Papa.parse<Row>(file, {
       header: true,
       skipEmptyLines: true,
-      worker: true,
       complete: (res) => resolve(res.data),
       error: (err) => reject(err),
     })
